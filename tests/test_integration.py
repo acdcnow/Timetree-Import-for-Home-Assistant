@@ -2009,6 +2009,9 @@ def test_export_update_existing_event_description_syncs_back():
     event.attendee_ids = [102]
     event.attendee_names = ["Bob"]
     event.note = "Original note"
+    event.alerts = [10, 60]
+    event.category = models.CATEGORY_MEMO
+    event.virtual_user_attendees = ["virtual-1"]
 
     manager, coordinator, store, hass = make_manager(
         target,
@@ -2051,6 +2054,15 @@ def test_export_update_existing_event_description_syncs_back():
     check(p1["label_id"] == 2, f"expected label_id 2 preserved, got {p1.get('label_id')}")
     check(p1["attendees"] == [102], f"expected attendee [102] preserved, got {p1.get('attendees')}")
     check(p1["note"] == "Updated notes without tags", f"expected stripped note, got {p1.get('note')!r}")
+    check(p1["alerts"] == [10, 60], f"expected reminders preserved, got {p1.get('alerts')}")
+    check(
+        p1["category"] == models.CATEGORY_MEMO,
+        f"expected memo category preserved, got {p1.get('category')}",
+    )
+    check(
+        p1["attachment"]["virtual_user_attendees"] == ["virtual-1"],
+        f"expected virtual attendee preserved, got {p1.get('attachment')}",
+    )
 
     # 2. Edit description with #Alice while old footer is still present: overrides label to 3 and attendee to [101]
     target_event.description = conflicts.add_marker(
@@ -2066,6 +2078,29 @@ def test_export_update_existing_event_description_syncs_back():
     check(p2["label_id"] == 3, f"expected label_id 3, got {p2.get('label_id')}")
     check(p2["attendees"] == [101], f"expected attendee [101] only, got {p2.get('attendees')}")
     check(p2["note"] == "Updated notes with tag #Alice", f"expected stripped note, got {p2.get('note')!r}")
+
+
+def test_export_filter_conflict_reports_filter_reason():
+    """An event that stops matching the export filters is reported as such."""
+    target = FakeTargetEntity()
+    event = make_source_event(uuid="evt-filter-1", title="Work standup")
+    event.label_id = 2
+    event.label_name = "Work"
+    manager, coordinator, store, hass = make_manager(target, [event])
+    ha_stub.run(manager.async_run(reason="manual"))
+    check(len(target.created) == 1)
+    check(store.get_record("evt-filter-1") is not None)
+
+    coordinator.options = make_options(export_tags=["Family"])
+    report = ha_stub.run(manager.async_run(reason="manual"))
+    check(report.ok, str(report.errors))
+    check(report.conflicts == 1, report.summary())
+    conflict = next(iter(store.conflicts.values()))
+    check(conflict.kind == "source_removed", conflict.kind)
+    check(
+        "no longer matches the export filters" in conflict.message,
+        conflict.message,
+    )
 
 
 def test_all_modules_import():
@@ -2209,6 +2244,7 @@ TESTS = [
     test_export_combined_user_and_tag_filter,
     test_export_import_unmanaged_description_hashtags,
     test_export_update_existing_event_description_syncs_back,
+    test_export_filter_conflict_reports_filter_reason,
     test_all_modules_import,
     test_transport_module_level_imports,
     test_create_transport_fallback_without_curl_cffi,

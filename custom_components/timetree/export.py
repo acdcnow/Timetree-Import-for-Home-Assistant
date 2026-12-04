@@ -38,6 +38,7 @@ from .api import TimeTreeError
 from .conflicts import (
     Action,
     Conflict,
+    ConflictKind,
     Decision,
     EventState,
     SyncRecord,
@@ -58,7 +59,7 @@ from .const import (
     SIGNAL_STORE_UPDATED,
 )
 from .coordinator import TimeTreeCoordinator
-from .models import TimeTreeEvent, build_event_payload, describe_event
+from .models import CATEGORY_NORMAL, TimeTreeEvent, build_event_payload, describe_event
 from .options import TimeTreeOptions
 from .recurrence import expand_event
 from .store import TimeTreeSyncStore
@@ -354,6 +355,7 @@ class ExportManager:
         self.last_report: ExportReport | None = None
         self.last_error: str | None = None
         self._unsub: Any = None
+        self._startup_task: Any = None
         self._running = False
 
     @property
@@ -377,7 +379,7 @@ class ExportManager:
         self._unsub = async_track_time_interval(
             self.hass, self._async_tick, interval, name=f"{DOMAIN} export loop"
         )
-        self.hass.async_create_background_task(
+        self._startup_task = self.hass.async_create_background_task(
             self._async_startup_run(),
             f"{DOMAIN} initial export",
         )
@@ -389,6 +391,9 @@ class ExportManager:
         if self._unsub is not None:
             self._unsub()
             self._unsub = None
+        if self._startup_task is not None and not self._startup_task.done():
+            self._startup_task.cancel()
+        self._startup_task = None
 
     async def _async_startup_run(self) -> None:
         """Run the first export after startup."""
@@ -529,10 +534,12 @@ class ExportManager:
                 # copy must not be mistaken for a deletion.
                 report.skipped += 1
                 continue
+            filtered_out = False
             if source_event is not None and not self._matches_export_filters(source_event):
                 if record is not None and record.exported:
                     # Previously exported, but no longer matches filters: treat as removed
                     source_event = None
+                    filtered_out = True
                 else:
                     report.skipped += 1
                     continue
@@ -578,6 +585,20 @@ class ExportManager:
                 delete_removed=options.export_delete_removed,
                 recreate_removed=options.export_recreate_removed,
             )
+            if (
+                filtered_out
+                and decision.is_conflict
+                and decision.kind == ConflictKind.SOURCE_REMOVED
+            ):
+                decision = Decision(
+                    decision.action,
+                    kind=decision.kind,
+                    manual=True,
+                    reason=(
+                        "the event no longer matches the export filters; "
+                        "the exported copy was left in place"
+                    ),
+                )
             if decision.is_conflict:
                 self._raise_conflict(
                     uuid=uuid,
@@ -1090,11 +1111,28 @@ class ExportManager:
         if uuid and getattr(self.coordinator, "data", None) is not None:
             found = self.coordinator.data.find_event(uuid)
             if found is not None:
-                existing_event = found[1]
+                existing = found[1]
                 if label_id is None:
-                    label_id = existing_event.label_id
-                if not attendees and existing_event.attendee_ids:
-                    attendees = existing_event.attendee_ids
+                    label_id = existing.label_id
+                if not attendees and existing.attendee_ids:
+                    attendees = existing.attendee_ids
+                # TimeTree replaces the whole event on update, so keep the
+                # fields the target calendar does not know about.
+                return build_event_payload(
+                    title=state.summary,
+                    note=self._strip_exported_details(state.description),
+                    location=state.location,
+                    start=start,
+                    end=end,
+                    all_day=state.all_day,
+                    label_id=label_id,
+                    attendees=attendees,
+                    recurrences=recurrences,
+                    alerts=existing.alerts,
+                    category=existing.category,
+                    event_type=existing.event_type or None,
+                    virtual_user_attendees=existing.virtual_user_attendees,
+                )
 
         return build_event_payload(
             title=state.summary,
@@ -1106,6 +1144,7 @@ class ExportManager:
             label_id=label_id,
             attendees=attendees,
             recurrences=recurrences,
+            category=CATEGORY_NORMAL,
         )
 
     # -- conflicts ---------------------------------------------------------

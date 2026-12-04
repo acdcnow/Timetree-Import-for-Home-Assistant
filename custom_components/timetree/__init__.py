@@ -86,7 +86,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     runtime.exporter.async_stop()
     await runtime.store.async_save_now()
     await runtime.api.async_close()
-    async_remove_services(hass)
+    async_remove_services(hass, entry.entry_id)
     return True
 
 

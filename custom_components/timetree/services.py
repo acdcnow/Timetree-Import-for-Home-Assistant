@@ -234,10 +234,15 @@ def async_register_services(hass: HomeAssistant) -> None:
     _REGISTERED = True
 
 
-def async_remove_services(hass: HomeAssistant) -> None:
+def async_remove_services(hass: HomeAssistant, entry_id: str | None = None) -> None:
     """Remove the services when the last entry is unloaded."""
     global _REGISTERED  # noqa: PLW0603
-    if hass.config_entries.async_loaded_entries(DOMAIN):
+    # ``async_unload_entry`` runs before Home Assistant marks the entry as
+    # unloaded, so the entry that is going away has to be excluded here.
+    if any(
+        other.entry_id != entry_id
+        for other in hass.config_entries.async_loaded_entries(DOMAIN)
+    ):
         return
     for service in (
         SERVICE_EXPORT_NOW,
