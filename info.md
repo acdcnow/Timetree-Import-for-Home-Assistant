@@ -1,55 +1,42 @@
 # TimeTree Calendar for Home Assistant
 
-Imports your TimeTree calendars into Home Assistant — as many calendars as you
-want, read **and** write, and optionally mirrored into a second calendar such as
-Google Calendar with proper conflict handling.
+Imports TimeTree calendars into Home Assistant. Every calendar of an account can
+be added as its own calendar entity, events can be read and written, and an
+optional export loop mirrors them into another calendar entity such as Google
+Calendar.
 
-## Highlights of 2.0.0
+## Features
 
-* **Every calendar of your account** becomes its own `calendar.*` entity with a
-  device, selectable in dashboards, scripts, automations and services.
-* **Complete event import**: chunked sync, recurring events expanded into
-  occurrences (with `EXDATE`/`RDATE`/`COUNT`/`UNTIL`), all-day events with the
-  correct exclusive end, negative timestamps, labels, attendees, optional
-  comments, memos; birthdays are skipped by default.
-* **Create, update and delete** events from Home Assistant (browser payload,
-  CSRF token and browser TLS fingerprint through `curl_cffi`).
-* **Export loop** to any calendar entity (e.g. Google Calendar) with a selectable
-  interval, a past/future window, one-way or two-way mode and a dry run.
-* **Conflict management**: when both sides changed, nothing is overwritten.
-  Pending conflicts show up in a sensor, a notification and the
-  `timetree_conflict_detected` event and are resolved manually with
-  `timetree.resolve_conflict` (`use_timetree`, `use_export_target`, `use_newest`,
-  `skip`, `ignore_forever`) — or automatically through a policy.
-* Fixes the reported issues `#1`–`#6`: recurring events breaking month views,
-  `create_event` kwarg mismatch, `422` on writes, all-day off-by-one, missing
-  labels, and the stalled views.
+- One calendar entity per TimeTree calendar, with support for
+  `calendar.create_event`, `calendar.update_event` and `calendar.delete_event`.
+- Complete event import: recurring events and their exceptions, all-day events,
+  labels, members, location and optional comments.
+- Optional label and member lines in the event description, and virtual members
+  without a TimeTree account.
+- Export loop to any calendar entity, one-way or two-way, with attendee and
+  label filters, dry run, conflict policies and manual conflict resolution.
+- Diagnostic sensors for the last update, pending conflicts and the last export.
 
 ## Installation
 
-1. HACS → Integrations → ⋮ → *Custom repositories* →
-   `https://github.com/acdcnow/Timetree-Import-for-Home-Assistant` (Integration).
-2. Install **TimeTree Calendar** and restart Home Assistant.
-3. *Settings → Devices & Services → + Add integration → TimeTree Calendar*, sign
-   in with your TimeTree account and select your calendars.
+Home Assistant 2026.11 and later: go to **Settings > Marketplace**, select
+**Add from link**, add
+`https://github.com/acdcnow/Timetree-Import-for-Home-Assistant`, install
+**TimeTree Calendar** and restart Home Assistant.
 
-Requires Home Assistant **2026.9** or newer.
+Home Assistant 2026.9 and 2026.10: add the repository to HACS as an integration,
+install **TimeTree Calendar** and restart Home Assistant.
 
-The full documentation — options, services, conflict handling, the technical API
-reference and troubleshooting — is in the [README](README.md).
+The integration requires Home Assistant 2026.9 or newer. Configuration, actions,
+export options and troubleshooting are described in the [README](README.md).
 
-## Documentation for developers
+## Documentation
 
-The wiki holds the design documents of this line of the integration:
-
-* 📐 [Architecture Design Document](https://github.com/acdcnow/Timetree-Import-for-Home-Assistant/wiki/Architecture-Design-Document) — requirements, context, components, decisions, risks
-* 🧩 [Software Design Document](https://github.com/acdcnow/Timetree-Import-for-Home-Assistant/wiki/Software-Design-Document) — modules, contracts, data model, error matrix, test harness
-* 🗺️ [Workflow Diagrams](https://github.com/acdcnow/Timetree-Import-for-Home-Assistant/wiki/Workflow-Diagrams) — GitDiagram map plus setup, polling, write, export and conflict flows
-* 🏠 [Documentation home](https://github.com/acdcnow/Timetree-Import-for-Home-Assistant/wiki)
-
-The design of the previous 1.1.3 line is kept as
-[archived documentation](https://github.com/acdcnow/Timetree-Import-for-Home-Assistant/wiki/Archive-1.1.3-Design-Documentation).
+- [Documentation home](https://github.com/acdcnow/Timetree-Import-for-Home-Assistant/wiki)
+- [Architecture Design Document](https://github.com/acdcnow/Timetree-Import-for-Home-Assistant/wiki/Architecture-Design-Document)
+- [Software Design Document](https://github.com/acdcnow/Timetree-Import-for-Home-Assistant/wiki/Software-Design-Document)
+- [Workflow Diagrams](https://github.com/acdcnow/Timetree-Import-for-Home-Assistant/wiki/Workflow-Diagrams)
 
 ## License
 
-GNU General Public License v3.0 (`GPL-3.0-only`) — see [LICENSE](LICENSE).
+GNU General Public License v3.0 only. See [LICENSE](LICENSE).

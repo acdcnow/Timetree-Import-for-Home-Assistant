@@ -1,236 +1,258 @@
 # TimeTree Calendar for Home Assistant
 
-[![hacs_badge](https://img.shields.io/badge/HACS-Custom-41BDF5.svg)](https://github.com/hacs/integration)
-[![Maintainer](https://img.shields.io/badge/maintainer-%40acdcnow-blue.svg)](https://github.com/acdcnow)
-[![Version](https://img.shields.io/badge/version-2.0.3-blue.svg)](https://github.com/acdcnow/Timetree-Import-for-Home-Assistant/releases/tag/2.0.3)
+[![Latest release](https://img.shields.io/github/v/release/acdcnow/Timetree-Import-for-Home-Assistant)](https://github.com/acdcnow/Timetree-Import-for-Home-Assistant/releases)
 [![License](https://img.shields.io/badge/license-GPL--3.0--only-blue.svg)](LICENSE)
+[![Home Assistant](https://img.shields.io/badge/Home%20Assistant-2026.9%2B-41BDF5.svg)](https://www.home-assistant.io)
 
-<img src="ha_timetree.jpg" alt="TimeTree Calendar &amp; Scheduling — Home Assistant integration" width="900">
+TimeTree Calendar is a custom integration for Home Assistant that connects to
+TimeTree through the web API used by the TimeTree web app. Every calendar of a
+TimeTree account can be added to Home Assistant and appears there as a regular
+calendar entity, so events can be shown on dashboards, used in automations and
+scripts, and created, edited or deleted from Home Assistant.
 
-A custom component for Home Assistant that imports TimeTree calendars through the
-official TimeTree web API. Every calendar of your account becomes a real Home
-Assistant `calendar` entity, so you can display it, create, change and delete
-events from Home Assistant — and optionally mirror everything into a second
-calendar such as **Google Calendar**, with conflict handling that asks you
-before something is lost.
+The integration can also mirror TimeTree events into another calendar entity,
+for example a Google Calendar. Synchronisation can run in one direction or both,
+and changes that would otherwise overwrite data are queued as conflicts instead
+of being applied silently.
 
-## 📚 Documentation
+## Requirements
 
-| Document | Contents |
-| :--- | :--- |
-| 🏠 **[Documentation home](https://github.com/acdcnow/Timetree-Import-for-Home-Assistant/wiki)** | which document for which situation, capability matrix of 1.1.3 vs. 2.0.x |
-| 📐 **[Architecture Design Document](https://github.com/acdcnow/Timetree-Import-for-Home-Assistant/wiki/Architecture-Design-Document)** | requirements, system context, components, 14 architectural decisions, risks |
-| 🧩 **[Software Design Document](https://github.com/acdcnow/Timetree-Import-for-Home-Assistant/wiki/Software-Design-Document)** | module inventory, interface contracts, data model, error matrix, test harness, traceability |
-| 🗺️ **[Workflow Diagrams](https://github.com/acdcnow/Timetree-Import-for-Home-Assistant/wiki/Workflow-Diagrams)** | GitDiagram repository map plus setup, polling, write, export and conflict flows |
-| 🗄️ **[Design Documentation 1.1.3 (archived)](https://github.com/acdcnow/Timetree-Import-for-Home-Assistant/wiki/Archive-1.1.3-Design-Documentation)** | the previous architecture, plus the defect list that shaped 2.0.x |
-| 📝 **[CHANGELOG](CHANGELOG.md)** | what changed in every release |
+- Home Assistant 2026.9 or newer.
+- A TimeTree account that signs in with email address and password.
+- Internet access. TimeTree is a cloud service.
 
----
+`curl_cffi` and `python-dateutil` are installed automatically as integration
+requirements. Reading works without `curl_cffi`; writing may be rejected by
+TimeTree's anti-bot layer when it is missing.
 
-## ✨ Features
+## Installation
 
-### Reading
-* **All calendars of an account** — pick as many as you like during setup, each one
-  becomes its own calendar entity (and its own device).
-* **Complete event import**, including
-  * recurring events (expanded into single occurrences for the calendar card,
-    with `rrule`/`recurrence_id` preserved for clients),
-  * `EXDATE`/`RDATE` exceptions, `COUNT`/`UNTIL` limits (lunar rules fall back to
-    the stored occurrence instead of breaking the view),
-  * multi day and single day all-day events (TimeTree stores an *inclusive* end,
-    Home Assistant expects an *exclusive* one — both directions are converted),
-  * events before 1970 (negative timestamps),
-  * labels/colours, attendees and optional event comments,
-  * `memos`, birthdays are skipped by default (option),
-  * deleted events are dropped.
-* **Chunked sync** — the `events/sync` cursor is followed until the last page, so
-  large calendars are imported completely.
-* Diagnostic sensors for the last successful sync, conflict count, last export and
-  export status.
+<!-- ha-marketplace:exclude-start -->
 
-### Writing
-* `calendar.create_event`, `calendar.update_event`/`calendar/event/update` and
-  `calendar.delete_event`/`calendar/event/delete` are supported for every
-  TimeTree calendar entity.
-* The full browser payload is sent (label, attendees, attachment, alerts,
-  recurrences), the CSRF token is scraped from the event editor page and the
-  requests use a browser shaped TLS fingerprint through
-  [`curl_cffi`](https://pypi.org/project/curl_cffi/) — the TimeTree API rejects
-  plain `requests` clients with a generic `422`.
-* When `curl_cffi` is unavailable the integration still works for reading and
-  logs a warning; writes may then be refused by TimeTree's anti bot layer.
+### Home Assistant Marketplace
 
-### Export / sync to another calendar
-* Export to **any** Home Assistant calendar entity, e.g. the Google Calendar
-  integration. TimeTree stays the source of truth.
-* Exported copies carry an invisible marker (`[timetree:<uuid>]`) at the end of
-  their description, which is how the pair is matched again later.
-* Configurable loop interval (5–1440 min), export window (past/future days),
-  `export_only` or `two_way`, dry-run mode, and optional import of events that
-  only exist in the target calendar.
-* **Attendee filter** — restrict the export to events that include at least one
-  of the selected members (discovered from your calendars), with a switch for
-  events that carry no attendee at all.
-* Recurring events are exported as a series (`RRULE`), so Google keeps expanding
-  them natively.
+The Marketplace is included in Home Assistant 2026.11 and later.
 
-### Conflict management
-A conflict is raised whenever a change cannot be applied without losing data.
-Typical cases:
+1. Go to **Settings > Marketplace**.
+2. Select **Add from link** in the upper right corner.
+3. Enter `https://github.com/acdcnow/Timetree-Import-for-Home-Assistant` and
+   select **Add**.
+4. Open the repository entry and install **TimeTree Calendar**.
+5. Restart Home Assistant.
 
-| Conflict | Meaning |
-| --- | --- |
-| `both_changed` | The TimeTree event **and** its exported copy changed |
-| `target_changed` | Only the exported copy changed (export-only mode) |
-| `target_removed` | The exported copy was deleted or moved out of the window |
-| `source_removed` | The TimeTree event was deleted, but the copy changed |
+### HACS
 
-Conflict policies: `manual` (default, queue it), `source_wins`, `target_wins`,
-`newest_wins`. With `manual` nothing is written, a notification is created, the
-`sensor.<calendar>_sync_conflicts` sensor lists the pending conflicts, the
-`timetree_conflict_detected` event fires and you decide per conflict:
+Home Assistant 2026.11 blocks HACS because the Marketplace replaces it. On Home
+Assistant 2026.9 and 2026.10:
 
-| Resolution | Effect |
-| --- | --- |
-| `use_timetree` | Write the TimeTree version to the export target (or delete the copy) |
-| `use_export_target` | Write the copy back into TimeTree (or delete the TimeTree event) |
-| `use_newest` | Pick the side with the newer modification timestamp |
-| `skip` | Keep both versions and accept the divergence as the new baseline |
-| `ignore_forever` | Exclude this event from synchronisation permanently |
+1. Open **HACS > Integrations**.
+2. Select the three-dot menu and then **Custom repositories**.
+3. Add `https://github.com/acdcnow/Timetree-Import-for-Home-Assistant` with the
+   category **Integration**.
+4. Install **TimeTree Calendar** and restart Home Assistant.
 
----
+### Manual installation
 
-## 📦 Installation
-
-### HACS (recommended)
-1. HACS → Integrations → ⋮ → *Custom repositories*.
-2. Add `https://github.com/acdcnow/Timetree-Import-for-Home-Assistant`, category *Integration*.
-3. Install **TimeTree Calendar**, restart Home Assistant.
-
-### Manual
 1. Download the latest release.
-2. Copy `custom_components/timetree` into `/config/custom_components/`.
+2. Copy the `custom_components/timetree` folder into your configuration
+   directory, so that it ends up in `config/custom_components/timetree`.
 3. Restart Home Assistant.
 
-> **Home Assistant 2026.9 or newer** is required. The integration ships its own
-> brand images in `custom_components/timetree/brand/`, so no separate brand PR is
-> needed.
+<!-- ha-marketplace:exclude-end -->
 
----
+## Updating
 
-## ⚙️ Configuration
+Update the integration the same way it was installed: through the Marketplace,
+through HACS, or by replacing the `custom_components/timetree` folder. Restart
+Home Assistant afterwards. Config entries, options and the synchronisation store
+survive the update; no entry has to be recreated.
 
-1. *Settings → Devices & Services → + Add integration → TimeTree Calendar*.
-2. Enter the e-mail address and password of your TimeTree account.
-3. Select **all** calendars you want in Home Assistant.
+Release notes for every version are in [CHANGELOG.md](CHANGELOG.md).
 
-Each calendar becomes a device with a calendar entity
-(`calendar.<calendar name>`) and a *Last updated* diagnostic sensor.
+## Configuration
 
-### Changing settings
-*Settings → Devices & Services → TimeTree Calendar → Configure* opens a menu:
+1. Go to **Settings > Devices & services**.
+2. Select **Add integration** and search for **TimeTree Calendar**.
+3. Enter the email address and password of your TimeTree account.
+4. Select the calendars that should be added to Home Assistant.
+
+Each selected calendar becomes a device with a calendar entity. The account is
+added as a separate service device, and the calendar devices are linked to it.
+
+### Options
+
+Open **Settings > Devices & services**, select **Configure** on the TimeTree
+Calendar entry. The options are grouped in a menu:
 
 | Menu | Options |
 | --- | --- |
-| **Calendars** | add/remove TimeTree calendars (entities are added/removed) |
-| **Polling and events** | poll interval (5–1440 min), include birthdays, include comments, labels/attendees in the description |
-| **Export to another calendar** | enable, target entity, interval, direction, window, attendee filter, delete/recreate behaviour, dry run, import unmanaged events |
-| **Conflict handling** | policy and notifications |
+| Calendars | Add or remove calendars. Entities of removed calendars are deleted. |
+| Polling and events | Poll interval (5 to 1440 minutes, default 60), include birthdays, include event comments, add labels and attendees to the description |
+| Export to another calendar | Enable the export loop, target entity, interval (default 60 minutes), direction, export window (default 7 days in the past and 90 days ahead), attendee filter, label filter, filter combination, dry run, delete removed copies, recreate deleted copies, import unmanaged events |
+| Conflict handling | Conflict policy and conflict notifications |
 
----
+The attendee and label filters are only shown when the corresponding data has
+been discovered on the account. Both filters default to including events
+without attendees or labels.
 
-## 🛠 Usage
+## Entities
 
-### Creating, updating and deleting events
+| Entity | Description |
+| --- | --- |
+| Calendar | One `calendar` entity per selected TimeTree calendar. Supports `calendar.create_event`, `calendar.update_event` and `calendar.delete_event`. |
+| Last updated | Diagnostic timestamp sensor per calendar. Attributes: `members` and `labels` discovered on that calendar. |
+| Sync conflicts | Number of pending conflicts. The `conflicts` attribute lists them. |
+| Last export | Timestamp and counters of the last export run. |
+| Export status | `ok`, `error` or `not_run`, with the details of the last run. |
+
+Entity IDs are derived from the device and entity names, so they depend on the
+account title and on your naming settings.
+
+## Actions
+
+The integration registers the following actions in the `timetree` domain. All of
+them accept an optional `config_entry_id` to address a single TimeTree account.
+
+| Action | Response | Description |
+| --- | --- | --- |
+| `timetree.refresh_now` | Optional | Poll TimeTree immediately instead of waiting for the next interval. |
+| `timetree.export_now` | Optional | Run the export loop now. Accepts `dry_run`. |
+| `timetree.list_conflicts` | Required | Return every pending conflict with both versions. |
+| `timetree.resolve_conflict` | Optional | Resolve one conflict by `conflict_id` and `action`. |
+| `timetree.resolve_all_conflicts` | Optional | Apply one `action` to every pending conflict. |
+| `timetree.get_event` | Required | Return the stored TimeTree details of one event by `uuid`. |
+
+### Examples
+
+Create an event:
 
 ```yaml
-service: calendar.create_event
+action: calendar.create_event
 target:
   entity_id: calendar.family
 data:
-  summary: "Family Dinner"
-  description: "Pizza night!"
-  location: "Home"
+  summary: Family dinner
+  description: Pizza night
+  location: Home
   start_date_time: "2026-12-31 18:00:00"
   end_date_time: "2026-12-31 20:00:00"
 ```
 
-All-day events use `start_date`/`end_date` (Home Assistant's end date is
-exclusive, TimeTree's is inclusive — the conversion happens automatically).
+All-day events use `start_date` and `end_date`. Home Assistant treats the end
+date as exclusive, TimeTree stores an inclusive end date, and the integration
+converts between the two.
 
-### Exporting to Google Calendar
+Run the export as a dry run and inspect the report:
 
 ```yaml
-action:
-  - service: timetree.export_now
+action: timetree.export_now
+data:
+  dry_run: true
+response_variable: report
+```
+
+List pending conflicts and resolve the first one:
+
+```yaml
+actions:
+  - action: timetree.list_conflicts
+    response_variable: pending
+  - action: timetree.resolve_conflict
     data:
-      dry_run: true      # show what would happen first
+      conflict_id: "{{ pending.conflicts[0].conflict_id }}"
+      action: use_timetree
 ```
 
-A typical setup:
+## Events
 
-1. Add your Google calendar to Home Assistant (Google Calendar integration) and
-   make sure the entity is *not* read-only.
-2. *Configure → Export to another calendar*: enable the loop, pick
-   `calendar.google`, choose an interval (e.g. every 60 minutes) and a window
-   (e.g. 7 days back / 90 days forward).
-3. Run `timetree.export_now` once with *dry run* enabled to see the result.
-
-Export marks only touch the exported copies. Deleting an exported copy in the
-target will create a `target_removed` conflict (or recreate it, if
-*Recreate deleted exported copies* is enabled).
-
-### Resolving conflicts
-
-```yaml
-# inspect
-- service: timetree.list_conflicts
-  response_variable: pending
-# decide
-- service: timetree.resolve_conflict
-  data:
-    conflict_id: "{{ pending.conflicts[0].conflict_id }}"
-    action: use_timetree
-```
-
-Or apply one decision to everything:
-`timetree.resolve_all_conflicts` with `action: skip`.
-
----
-
-## 🔌 Services
-
-| Service | Response | Description |
-| --- | --- | --- |
-| `timetree.refresh_now` | optional | poll TimeTree immediately (`config_entry_id` optional) |
-| `timetree.export_now` | optional | run the export/sync now (`dry_run` supported) |
-| `timetree.list_conflicts` | **only** | every pending conflict with both versions |
-| `timetree.resolve_conflict` | optional | resolve one conflict (`conflict_id`, `action`) |
-| `timetree.resolve_all_conflicts` | optional | apply `action` to every pending conflict |
-| `timetree.get_event` | **only** | raw TimeTree details of one event (`uuid`) |
-
-### Events on the Home Assistant event bus
+The integration fires the following events on the Home Assistant event bus.
 
 | Event | Payload |
 | --- | --- |
-| `timetree_export_completed` | counters of the run (`created`, `updated`, `deleted`, `imported`, `conflicts`, `errors`, `dry_run`) |
+| `timetree_export_completed` | `reason`, `target`, `dry_run`, `started`, `finished`, `created`, `updated`, `deleted`, `imported`, `unchanged`, `conflicts`, `skipped`, `errors`, `ok` |
 | `timetree_conflict_detected` | `conflict_id`, `kind`, `summary`, `calendar_id`, `timetree_uuid`, `message` |
 
----
+## Export and synchronisation
 
-## 🐞 Troubleshooting
+The export loop copies TimeTree events into another calendar entity, for example
+a Google Calendar. In one-way mode TimeTree remains the source of truth. In
+two-way mode, changes made in the target are written back to TimeTree as well.
 
-| Symptom | Cause / fix |
+- **Matching.** Every exported copy carries a marker at the end of its
+  description (`[timetree:<uuid>]`). Source and copy are matched through this
+  marker, so renaming or moving an event does not break the link.
+- **Export window.** Only events that overlap the configured window are
+  exported. Copies outside the window are left untouched.
+- **Recurring events.** Recurring series are exported with their `RRULE`, so the
+  target calendar expands the occurrences itself.
+- **Attendee filter.** Only events with at least one of the selected members are
+  exported. A separate switch controls whether events without attendees are
+  exported too.
+- **Label filter.** Only events with one of the selected TimeTree labels are
+  exported. A separate switch controls events without a label.
+- **Filter combination.** When both filters are active, `Match all filters (AND)`
+  requires both to match, `Match any filter (OR)` requires one of them.
+- **Dry run.** `timetree.export_now` with `dry_run: true` reports what would
+  change without writing to either calendar. The same behaviour can be enabled
+  permanently in the options.
+- **Import from the target.** With two-way mode and *Import events that only
+  exist in the target*, events that exist only in the target are created in the
+  first selected TimeTree calendar.
+- **Hashtags.** On import and on two-way updates the target description is
+  scanned for `#label` and `#member` hashtags and for `label:`, `tag:` and
+  `attendees:` lines. Matches are resolved against the labels and members of the
+  calendar and written to the TimeTree event. Auto-generated
+  `TimeTree label:` and `TimeTree attendees:` lines are removed before the note
+  is stored.
+
+When an event stops matching the filters after it was exported, the copy is
+deleted if *Delete exported copies of removed TimeTree events* is enabled.
+Otherwise a conflict is queued so that nothing is removed without confirmation.
+
+## Conflicts
+
+A conflict is raised when a change cannot be applied without losing data.
+
+| Kind | Meaning |
 | --- | --- |
-| `invalid_auth`, error code `-702` | TimeTree temporarily blocked the sign-in (too many attempts). Wait a few minutes and use *Re-authenticate*. |
-| Writes fail with `422` / `failed to api request` | TimeTree's WAF rejected the request. Make sure `curl_cffi` was installed (check *Diagnostics → export → browser_transport*) and that the calendar has an `alias_code` (reload the integration). |
-| Events missing in a month view | Fixed in 2.0.0: `RRULE:` prefixes are stripped before handing rules to Home Assistant. |
-| All-day events show one day too long/short | Fixed in 2.0.0: TimeTree's inclusive end is converted to Home Assistant's exclusive end (and vice versa on write). |
-| `create_event` fails with `combine() argument 1 must be datetime.date, not None` | Fixed in 2.0.0: the entity now reads the `dtstart`/`dtend` keys that Home Assistant actually sends. |
-| `Could not reach the TimeTree API` | Check the internet connection; the integration uses `timetreeapp.com`. |
-| Conflicts pile up | Set a policy that matches your workflow (`source_wins`) or resolve them in bulk. |
+| `both_changed` | The TimeTree event and its exported copy both changed |
+| `target_changed` | Only the exported copy changed, and the policy does not allow an automatic decision |
+| `target_removed` | The exported copy was deleted or moved out of the export window |
+| `source_removed` | The TimeTree event was deleted or no longer matches the filters, but the copy still exists |
 
-Verbose logging:
+The conflict policy decides what happens automatically:
+
+| Policy | Behaviour |
+| --- | --- |
+| `manual` | Queue the conflict and wait for a decision. This is the default. |
+| `source_wins` | Apply the TimeTree version to the target. |
+| `target_wins` | Apply the target version to TimeTree. |
+| `newest_wins` | Apply the side with the newer modification timestamp. TimeTree provides one; most calendar targets do not, so ambiguous cases can still end up as conflicts. |
+
+With the `manual` policy, a new conflict creates a persistent notification, the
+*Sync conflicts* sensor lists it, and the `timetree_conflict_detected` event
+fires.
+
+| Resolution | Effect |
+| --- | --- |
+| `use_timetree` | Write the TimeTree version to the target, or delete the copy |
+| `use_export_target` | Write the target version to TimeTree, or delete the TimeTree event |
+| `use_newest` | Pick the side with the newer modification timestamp |
+| `skip` | Keep both versions and accept the difference as the new baseline |
+| `ignore_forever` | Exclude the event from synchronisation permanently |
+
+## Troubleshooting
+
+| Symptom | Cause and fix |
+| --- | --- |
+| `invalid_auth`, error code `-702` | TimeTree temporarily blocked the sign-in after too many attempts. Wait a few minutes and use **Re-authenticate**. |
+| Writes fail with `422` or `failed to api request` | TimeTree's firewall rejected the request. Check that `curl_cffi` is installed (**Settings > Devices & services > TimeTree Calendar > Download diagnostics**, `export.browser_transport`), and that the calendar has an `alias_code` (reload the integration). |
+| Events are missing in a month view | Recurrence rules are expanded by the integration. If an event is still missing, enable debug logging and check the log for `Could not expand TimeTree events`. |
+| All-day events are one day too long or too short | TimeTree stores an inclusive end date, Home Assistant expects an exclusive one. Report a case where the conversion is wrong, with the event dates from both sides. |
+| `Could not reach the TimeTree API` | Check the internet connection and whether TimeTree is reachable. |
+| Conflicts keep appearing | Choose a policy that matches your workflow (`source_wins` is the usual choice for a one-way mirror) or resolve them in bulk with `timetree.resolve_all_conflicts`. |
+
+Enable debug logging for the integration:
 
 ```yaml
 logger:
@@ -239,75 +261,60 @@ logger:
     custom_components.timetree: debug
 ```
 
-Diagnostics (*Settings → Devices & Services → TimeTree → Download diagnostics*)
-contain the parsed options, per calendar statistics, the sync store state and the
-pending conflicts — with credentials, e-mail and the password redacted.
+Diagnostics (**Settings > Devices & services > TimeTree Calendar > Download
+diagnostics**) contain the parsed options, the per-calendar statistics, the sync
+store state and the pending conflicts. Credentials, email address and password
+are redacted.
 
----
+## Limitations
 
-## 🧩 Technical reference
+- TimeTree is a cloud service. Reading and writing require internet access and
+  are subject to TimeTree's rate limits.
+- A single occurrence of a recurring event cannot be edited or deleted through
+  the API, because TimeTree only stores whole series. Home Assistant returns an
+  error in that case instead of changing the series.
+- The integration uses an internal API of the TimeTree web app. Changes on the
+  TimeTree side can break it.
+- The old 1.x series is not supported anymore; existing config entries are
+  migrated, but the 1.x code is not part of the 2.x releases.
 
-The full design is documented in the wiki: the
-[Architecture Design Document](https://github.com/acdcnow/Timetree-Import-for-Home-Assistant/wiki/Architecture-Design-Document)
-(decisions and constraints), the
-[Software Design Document](https://github.com/acdcnow/Timetree-Import-for-Home-Assistant/wiki/Software-Design-Document)
-(modules, contracts, data model, verification) and the
-[Workflow Diagrams](https://github.com/acdcnow/Timetree-Import-for-Home-Assistant/wiki/Workflow-Diagrams).
+## Technical notes
+
+The integration uses the following endpoints of the TimeTree web API.
 
 | Purpose | Endpoint |
 | --- | --- |
-| Login | `PUT /api/v1/auth/email/signin` (`_session_id` cookie) |
-| Own user id | `GET /api/v1/user` |
-| Calendars + members | `GET /api/v1/calendars?since=0` |
+| Sign in | `PUT /api/v1/auth/email/signin` |
+| Own user | `GET /api/v1/user` |
+| Calendars and members | `GET /api/v1/calendars?since=0` |
 | Labels | `GET /api/v1/calendar/{id}/labels` |
-| Events | `GET /api/v1/calendar/{id}/events/sync[?since=]` (chunked) |
-| Comments | `GET /api/v1/calendar/{id}/event/{uuid}/activities?since=0` |
-| Create | `POST /api/v1/calendar/{id}/event` |
-| Update | `PUT /api/v1/calendar/{id}/event/{uuid}` |
-| Delete | `DELETE /api/v1/calendar/{id}/event/{uuid}` |
+| Virtual members | `GET /api/v1/calendars/{id}/virtual_users` |
+| Events | `GET /api/v1/calendar/{id}/events/sync` (chunked) |
+| Comments | `GET /api/v1/calendar/{id}/event/{uuid}/activities` |
+| Create event | `POST /api/v1/calendar/{id}/event` |
+| Update event | `PUT /api/v1/calendar/{id}/event/{uuid}` |
+| Delete event | `DELETE /api/v1/calendar/{id}/event/{uuid}` |
 
-Notes:
+Write requests need a CSRF token from the event editor page
+(`/calendars/{alias_code}/events/new`) and browser-shaped headers. TimeTree's
+firewall also fingerprints the TLS client, which is why writes use `curl_cffi`.
 
-* `POST`/`PUT`/`DELETE` need a fresh `X-CSRF-Token`, which is scraped from
-  `GET /calendars/{alias_code}/events/new`, plus browser shaped headers
-  (`Origin`, `Referer`, `Sec-Fetch-*`) and a browser TLS fingerprint — hence
-  `curl_cffi`. The event resource is **singular** (`/event`, not `/events`).
-* TimeTree stores all-day events as UTC midnights with an **inclusive** end date;
-  a single day event therefore has `start_at == end_at`.
-* Update/delete use the singular resource first and fall back to the plural one,
-  which keeps them working if TimeTree changes the route again.
+The wiki contains the deeper design documentation:
+[documentation home](https://github.com/acdcnow/Timetree-Import-for-Home-Assistant/wiki),
+[architecture](https://github.com/acdcnow/Timetree-Import-for-Home-Assistant/wiki/Architecture-Design-Document),
+[software design](https://github.com/acdcnow/Timetree-Import-for-Home-Assistant/wiki/Software-Design-Document) and
+[workflow diagrams](https://github.com/acdcnow/Timetree-Import-for-Home-Assistant/wiki/Workflow-Diagrams).
 
----
+## Credits
 
-## ⚠️ Limitations
+The reverse-engineered TimeTree API handling in
+[eoleedi/TimeTree-Exporter](https://github.com/eoleedi/TimeTree-Exporter) is the
+foundation of this integration.
 
-* TimeTree is a cloud service: reading and writing require internet access and
-  are subject to TimeTree's rate limits.
-* A single occurrence of a recurring event cannot be edited or deleted through
-  the API; TimeTree only knows whole series. Home Assistant gets a clear error in
-  that case instead of silently touching the series.
-* `use_newest` can only compare modification timestamps that both sides expose.
-  TimeTree provides one, most calendar targets do not, so ambiguous cases still
-  end up as a conflict.
-* The importer for events that only exist in the target calendar
-  (*Import unmanaged events*) is opt-in and matches new TimeTree events through
-  the marker it writes back into the target copy.
-* The integration uses TimeTree's internal API. A backend change can break it.
-
----
-
-## 🏆 Credits
-
-**Huge thanks to [eoleedi](https://github.com/eoleedi)** for
-[TimeTree-Exporter](https://github.com/eoleedi/TimeTree-Exporter). Its
-reverse-engineered API handling and data structures are the foundation of this
-integration — without that project none of this would exist.
-
-Also thanks to everyone who reported the issues that shaped 2.0.0
-(`#1`–`#6`) and to [ratzepumml](https://github.com/ratzepumml) for the recurring
-event analysis in `#7`.
+Thanks to everyone who reported issues against the 1.x series and to
+[ratzepumml](https://github.com/ratzepumml) for the recurring event analysis in
+issue #7.
 
 ## License
 
-GNU General Public License v3.0 — see [LICENSE](LICENSE). This program comes
-with absolutely no warranty.
+GNU General Public License v3.0 only. See [LICENSE](LICENSE).
