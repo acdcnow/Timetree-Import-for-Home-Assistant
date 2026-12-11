@@ -11,7 +11,16 @@ from homeassistant.core import HomeAssistant
 
 from .coordinator import TimeTreeCoordinator
 
-TO_REDACT = {CONF_EMAIL, CONF_PASSWORD, "email", "password", "uid"}
+TO_REDACT = {
+    CONF_EMAIL,
+    CONF_PASSWORD,
+    "email",
+    "password",
+    "uid",
+    "session_id",
+    "_session_id",
+    "device_uuid",
+}
 
 
 async def async_get_config_entry_diagnostics(

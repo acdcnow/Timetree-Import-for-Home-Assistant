@@ -2192,6 +2192,260 @@ def test_no_inline_api_construction():
         )
 
 
+def test_store_session_persistence_and_email_isolation():
+    """Session id and device UUID persist per email and ignore mismatched accounts."""
+    hass = ha_stub.HomeAssistant()
+    store = store_mod.TimeTreeSyncStore(hass, "entry_session")
+    check(store.get_session("alice@example.com") == (None, None))
+
+    store.set_session("Alice@Example.com", "dev-uuid-1", "sid-initial")
+    ha_stub.run(store.async_save_now())
+
+    restored = store_mod.TimeTreeSyncStore(hass, "entry_session")
+    ha_stub.run(restored.async_load())
+    check(
+        restored.get_session("alice@example.com") == ("dev-uuid-1", "sid-initial"),
+        "email lookup should be case-insensitive",
+    )
+    check(
+        restored.get_session("bob@example.com") == (None, None),
+        "different account must not inherit cached session",
+    )
+    restored.clear_session_id()
+    check(
+        restored.get_session("alice@example.com") == ("dev-uuid-1", None),
+        "clearing session_id preserves the stable device UUID",
+    )
+
+
+def test_api_restored_session_skips_login_and_sets_cookie():
+    """A client initialized with a saved session cookie does not call signin."""
+    base = const.API_BASE_URI
+    hass = ha_stub.HomeAssistant()
+
+    class CookieJar:
+        def __init__(self):
+            self.set_calls = []
+            self.deleted = []
+
+        def set(self, name, value, domain="", path="/"):
+            self.set_calls.append((name, value, domain, path))
+
+        def delete(self, name, domain="", path="/"):
+            self.deleted.append((name, domain, path))
+
+    jar = CookieJar()
+    api = ha_stub.run(
+        api_mod.TimeTreeApi.async_create(
+            hass,
+            "alice@example.com",
+            "pw",
+            device_uuid="stable-uuid-1",
+            session_id="saved-sid-1",
+        )
+    )
+    check(api.device_uuid == "stable-uuid-1")
+    check(api.session_id == "saved-sid-1")
+
+    fake_session = FakeSession(
+        {f"GET {base}/calendars": FakeResponse(payload={"calendars": [CALENDAR_API]})}
+    )
+    fake_session.cookies = jar
+    api._session = fake_session
+    api._set_session_cookie("saved-sid-1")
+    check(
+        jar.set_calls == [("_session_id", "saved-sid-1", "timetreeapp.com", "/")],
+        f"unexpected cookie set calls: {jar.set_calls}",
+    )
+
+    calendars = api._get_calendars()
+    check(len(calendars) == 1)
+    check(
+        all("/auth/email/signin" not in url for _, url in fake_session.calls),
+        f"signin should not be called with a valid saved session: {fake_session.calls}",
+    )
+
+
+def test_api_relogin_reuses_device_uuid_and_persists_update():
+    """Expired session refreshes with the same device UUID and invokes callback."""
+    base = const.API_BASE_URI
+    hass = ha_stub.HomeAssistant()
+    updates: list[tuple[str, str | None]] = []
+    login_uuids: list[str] = []
+    calendar_attempts = 0
+
+    class RefreshSession(FakeSession):
+        def __init__(self):
+            super().__init__({})
+            self.cookies = type(
+                "Jar",
+                (),
+                {
+                    "set": lambda _s, *a, **k: None,
+                    "delete": lambda _s, *a, **k: None,
+                },
+            )()
+
+        def request(self, method, url, **kwargs):
+            nonlocal calendar_attempts
+            self.calls.append((method, url))
+            if method == "PUT" and url.endswith("/auth/email/signin"):
+                login_uuids.append((kwargs.get("json") or {}).get("uuid"))
+                return FakeResponse(
+                    status_code=200,
+                    payload={},
+                    cookies={"_session_id": f"sid-{len(login_uuids)}"},
+                )
+            if method == "GET" and url.startswith(f"{base}/calendars"):
+                calendar_attempts += 1
+                if calendar_attempts == 1:
+                    return FakeResponse(status_code=401, text="Unauthorized")
+                return FakeResponse(
+                    status_code=200,
+                    payload={"calendars": [CALENDAR_API]},
+                    cookies={"_session_id": "sid-rotated"},
+                )
+            raise AssertionError(f"unexpected {method} {url}")
+
+    api = ha_stub.run(
+        api_mod.TimeTreeApi.async_create(
+            hass,
+            "alice@example.com",
+            "pw",
+            device_uuid="stable-uuid-abc",
+            session_id="expired-sid",
+            on_session_update=lambda u, s: updates.append((u, s)),
+        )
+    )
+    api._session = RefreshSession()
+    api._csrf_token = "stale-csrf"
+    api._csrf_alias = "alias42"
+
+    calendars = api._get_calendars()
+    check(len(calendars) == 1)
+    check(login_uuids == ["stable-uuid-abc"], f"login uuids: {login_uuids}")
+    check(api._csrf_token is None, "stale CSRF token must be cleared on re-login")
+    check(
+        api.session_id == "sid-rotated",
+        f"rotated cookie not adopted: {api.session_id}",
+    )
+    check(
+        updates == [("stable-uuid-abc", "sid-1"), ("stable-uuid-abc", "sid-rotated")],
+        f"unexpected session update callbacks: {updates}",
+    )
+
+
+def test_api_concurrent_401_deduplicates_login():
+    """Concurrent 401 responses across worker threads only trigger a single login."""
+    import threading
+
+    hass = ha_stub.HomeAssistant()
+    barrier = threading.Barrier(3)
+    login_count = 0
+    login_lock = threading.Lock()
+
+    class Concurrent401Session(FakeSession):
+        def __init__(self):
+            super().__init__({})
+
+        def request(self, method, url, **kwargs):
+            nonlocal login_count
+            if method == "PUT" and url.endswith("/auth/email/signin"):
+                with login_lock:
+                    login_count += 1
+                    sid = f"fresh-sid-{login_count}"
+                return FakeResponse(
+                    status_code=200,
+                    payload={},
+                    cookies={"_session_id": sid},
+                )
+            # First call from all 3 threads hits 401 simultaneously
+            if api._session_id == "stale-sid":
+                barrier.wait(timeout=5)
+                return FakeResponse(status_code=401, text="expired")
+            return FakeResponse(status_code=200, payload={"ok": True})
+
+    api = ha_stub.run(
+        api_mod.TimeTreeApi.async_create(
+            hass,
+            "alice@example.com",
+            "pw",
+            device_uuid="shared-uuid",
+            session_id="stale-sid",
+        )
+    )
+    api._session = Concurrent401Session()
+
+    results = []
+    errors = []
+
+    def worker():
+        try:
+            results.append(api._request("GET", "/calendars"))
+        except Exception as err:  # noqa: BLE001
+            errors.append(err)
+
+    threads = [threading.Thread(target=worker) for _ in range(3)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=5)
+
+    check(not errors, f"worker errors: {errors}")
+    check(len(results) == 3, f"expected 3 results, got {len(results)}")
+    check(
+        login_count == 1,
+        f"expected exactly 1 login on concurrent 401, got {login_count}",
+    )
+    check(api.session_id == "fresh-sid-1")
+
+
+def test_config_flow_pending_session_handoff():
+    """Config flow stashes validated session for async_setup_entry to consume once."""
+    init_mod = ha_stub.import_module("__init__")
+    config_flow_mod = ha_stub.import_module("config_flow")
+
+    hass = ha_stub.HomeAssistant()
+    flow = config_flow_mod.TimeTreeConfigFlow()
+    flow.hass = hass
+    flow._stash_pending_session("Alice@Example.com", "uuid-flow-1", "sid-flow-1")
+
+    popped = init_mod._pop_pending_session(hass, "alice@example.com")
+    check(popped == ("uuid-flow-1", "sid-flow-1"), f"got {popped}")
+    check(init_mod._pop_pending_session(hass, "alice@example.com") is None)
+
+    # Empty session_id is ignored
+    flow._stash_pending_session("alice@example.com", "uuid-flow-2", None)
+    check(init_mod._pop_pending_session(hass, "alice@example.com") is None)
+
+
+def test_options_flow_reuses_runtime_api_without_relogin():
+    """Options flow calendar lookup reuses entry.runtime_data.api when loaded."""
+    config_flow_mod = ha_stub.import_module("config_flow")
+    calls = []
+
+    class FakeRuntimeApi:
+        async def async_get_calendars(self):
+            calls.append("get_calendars")
+            return [make_calendar()]
+
+    ConfigEntry = ha_stub._define_config_entries().ConfigEntry
+    entry = ConfigEntry(
+        entry_id="entry_opt",
+        data={"email": "alice@example.com", "password": "pw", "calendars": []},
+    )
+    entry.runtime_data = type("Runtime", (), {"api": FakeRuntimeApi()})()
+
+    flow = config_flow_mod.TimeTreeOptionsFlow()
+    flow.hass = ha_stub.HomeAssistant()
+    flow._config_entry = entry
+    flow._pending = {"calendars": []}
+
+    calendars = ha_stub.run(flow._async_available_calendars())
+    check(calls == ["get_calendars"], f"expected runtime api reuse, got {calls}")
+    check(len(calendars) == 1 and calendars[0].calendar_id == "42")
+
+
 # ---------------------------------------------------------------------------
 # runner
 # ---------------------------------------------------------------------------
@@ -2250,6 +2504,12 @@ TESTS = [
     test_create_transport_fallback_without_curl_cffi,
     test_api_async_create_runs_in_executor,
     test_no_inline_api_construction,
+    test_store_session_persistence_and_email_isolation,
+    test_api_restored_session_skips_login_and_sets_cookie,
+    test_api_relogin_reuses_device_uuid_and_persists_update,
+    test_api_concurrent_401_deduplicates_login,
+    test_config_flow_pending_session_handoff,
+    test_options_flow_reuses_runtime_api_without_relogin,
 ]
 
 
