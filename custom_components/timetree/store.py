@@ -29,6 +29,7 @@ class TimeTreeSyncStore:
         self._records: dict[str, SyncRecord] = {}
         self._conflicts: dict[str, Conflict] = {}
         self._meta: dict[str, Any] = {}
+        self._session: dict[str, Any] = {}
 
     # ------------------------------------------------------------------
     # persistence
@@ -47,6 +48,8 @@ class TimeTreeSyncStore:
             if isinstance(data, dict)
         }
         self._meta = dict(stored.get("meta") or {})
+        raw_session = stored.get("session")
+        self._session = dict(raw_session) if isinstance(raw_session, dict) else {}
         _LOGGER.debug(
             "Loaded %s sync records and %s conflicts",
             len(self._records),
@@ -62,6 +65,7 @@ class TimeTreeSyncStore:
                 for conflict_id, conflict in self._conflicts.items()
             },
             "meta": deepcopy(self._meta),
+            "session": dict(self._session),
         }
 
     def async_save(self) -> None:
@@ -155,3 +159,38 @@ class TimeTreeSyncStore:
     def get_meta(self, key: str, default: Any = None) -> Any:
         """Return a metadata value."""
         return self._meta.get(key, default)
+
+    # ------------------------------------------------------------------
+    # auth session
+    # ------------------------------------------------------------------
+    def get_session(self, email: str) -> tuple[str | None, str | None]:
+        """Return ``(device_uuid, session_id)`` stored for ``email``."""
+        normalized = email.strip().lower()
+        stored_email = self._session.get("email")
+        if not isinstance(stored_email, str) or stored_email.strip().lower() != normalized:
+            return None, None
+        device_uuid = self._session.get("device_uuid")
+        session_id = self._session.get("session_id")
+        return (
+            device_uuid if isinstance(device_uuid, str) and device_uuid else None,
+            session_id if isinstance(session_id, str) and session_id else None,
+        )
+
+    def set_session(
+        self,
+        email: str,
+        device_uuid: str | None,
+        session_id: str | None,
+    ) -> None:
+        """Store the persistent device UUID and session cookie for ``email``."""
+        normalized = email.strip().lower()
+        self._session = {
+            "email": normalized,
+            "device_uuid": device_uuid or None,
+            "session_id": session_id or None,
+        }
+
+    def clear_session_id(self) -> None:
+        """Drop the cached session cookie while keeping the device UUID."""
+        if self._session:
+            self._session["session_id"] = None

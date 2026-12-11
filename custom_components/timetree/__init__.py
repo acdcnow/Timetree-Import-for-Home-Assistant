@@ -11,7 +11,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 
 from .api import TimeTreeApi
-from .const import CONFIGURATION_URL, MANUFACTURER
+from .const import CONFIGURATION_URL, DOMAIN, MANUFACTURER
 from .coordinator import TimeTreeCoordinator
 from .entity import hub_identifier
 from .export import ExportManager
@@ -35,18 +35,62 @@ class TimeTreeRuntimeData:
     hub_device_id: str | None = None
 
 
+def _pop_pending_session(
+    hass: HomeAssistant, email: str
+) -> tuple[str | None, str | None] | None:
+    """Return and clear a session validated during the config/reauth flow."""
+    domain_data = hass.data.get(DOMAIN)
+    if not isinstance(domain_data, dict):
+        return None
+    pending = domain_data.get("pending_sessions")
+    if not isinstance(pending, dict):
+        return None
+    return pending.pop(email.strip().lower(), None)
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up TimeTree from a config entry."""
     options = TimeTreeOptions.from_entry(entry)
+    email = entry.data[CONF_EMAIL]
+
+    store = TimeTreeSyncStore(hass, entry.entry_id)
+    await store.async_load()
+
+    pending = _pop_pending_session(hass, email)
+    if pending is not None:
+        device_uuid, session_id = pending
+        store.set_session(email, device_uuid, session_id)
+    else:
+        device_uuid, session_id = store.get_session(email)
+
+    def _persist_session(new_device_uuid: str, new_session_id: str | None) -> None:
+        def _apply() -> None:
+            store.set_session(email, new_device_uuid, new_session_id)
+            store.async_save()
+
+        loop = getattr(hass, "loop", None)
+        if loop is not None and hasattr(loop, "call_soon_threadsafe"):
+            loop.call_soon_threadsafe(_apply)
+        else:
+            _apply()
 
     api = await TimeTreeApi.async_create(
-        hass, entry.data[CONF_EMAIL], entry.data[CONF_PASSWORD]
+        hass,
+        email,
+        entry.data[CONF_PASSWORD],
+        device_uuid=device_uuid,
+        session_id=session_id,
+        on_session_update=_persist_session,
     )
     coordinator = TimeTreeCoordinator(hass, entry, api, options)
     await coordinator.async_config_entry_first_refresh()
 
-    store = TimeTreeSyncStore(hass, entry.entry_id)
-    await store.async_load()
+    if (
+        (device_uuid, session_id) != (api.device_uuid, api.session_id)
+        or pending is not None
+    ):
+        store.set_session(email, api.device_uuid, api.session_id)
+        await store.async_save_now()
 
     registry = dr.async_get(hass)
     device = registry.async_get_or_create(
