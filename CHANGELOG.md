@@ -5,6 +5,33 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.2] - 2026-12-14
+
+Replaces the session handling of 2.1.1 with the implementation from pull
+request #20. Sessions saved by 2.1.1 are carried over.
+
+### Changed
+
+- The minimum Home Assistant version is now 2026.12. The integration is only
+  tested and supported on 2026.12 and later, and HACS installation is removed
+  from the documentation because HACS is blocked from 2026.11 on.
+- The device uuid and the TimeTree session cookie are stored together in the
+  sync store and tied to the account email, so a changed email never inherits
+  the session of the old account.
+- The session validated during setup or re-authentication is handed to the
+  config entry, so those flows no longer sign in a second time.
+- The options flow uses the calendar list of the running client instead of
+  creating another one.
+- A rotated `_session_id` cookie returned by TimeTree is persisted.
+
+### Fixed
+
+- The stored session cookie is set for the `timetreeapp.com` domain and cleared
+  before a new sign-in, and the CSRF token is reset when the session changes.
+- Concurrent requests that receive a 401 share one sign-in and the session it
+  creates.
+- Diagnostics redact the session id and the device uuid.
+
 ## [2.1.1] - 2026-12-14
 
 ### Fixed

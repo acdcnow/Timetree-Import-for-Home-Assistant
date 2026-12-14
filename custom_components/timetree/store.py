@@ -29,7 +29,8 @@ class TimeTreeSyncStore:
         self._records: dict[str, SyncRecord] = {}
         self._conflicts: dict[str, Conflict] = {}
         self._meta: dict[str, Any] = {}
-        self._auth: dict[str, Any] = {}
+        self._session: dict[str, Any] = {}
+        self._legacy_session_id: str | None = None
 
     # ------------------------------------------------------------------
     # persistence
@@ -48,7 +49,15 @@ class TimeTreeSyncStore:
             if isinstance(data, dict)
         }
         self._meta = dict(stored.get("meta") or {})
-        self._auth = dict(stored.get("auth") or {})
+        raw_session = stored.get("session")
+        self._session = dict(raw_session) if isinstance(raw_session, dict) else {}
+        legacy_auth = stored.get("auth")
+        legacy_session = (
+            legacy_auth.get("session_id") if isinstance(legacy_auth, dict) else None
+        )
+        self._legacy_session_id = (
+            legacy_session if isinstance(legacy_session, str) and legacy_session else None
+        )
         _LOGGER.debug(
             "Loaded %s sync records and %s conflicts",
             len(self._records),
@@ -64,7 +73,7 @@ class TimeTreeSyncStore:
                 for conflict_id, conflict in self._conflicts.items()
             },
             "meta": deepcopy(self._meta),
-            "auth": deepcopy(self._auth),
+            "session": dict(self._session),
         }
 
     def async_save(self) -> None:
@@ -160,21 +169,41 @@ class TimeTreeSyncStore:
         return self._meta.get(key, default)
 
     # ------------------------------------------------------------------
-    # auth
+    # auth session
     # ------------------------------------------------------------------
+    def get_session(self, email: str) -> tuple[str | None, str | None]:
+        """Return ``(device_uuid, session_id)`` stored for ``email``."""
+        normalized = email.strip().lower()
+        stored_email = self._session.get("email")
+        if not isinstance(stored_email, str) or stored_email.strip().lower() != normalized:
+            return None, None
+        device_uuid = self._session.get("device_uuid")
+        session_id = self._session.get("session_id")
+        return (
+            device_uuid if isinstance(device_uuid, str) and device_uuid else None,
+            session_id if isinstance(session_id, str) and session_id else None,
+        )
+
+    def set_session(
+        self,
+        email: str,
+        device_uuid: str | None,
+        session_id: str | None,
+    ) -> None:
+        """Store the persistent device UUID and session cookie for ``email``."""
+        normalized = email.strip().lower()
+        self._session = {
+            "email": normalized,
+            "device_uuid": device_uuid or None,
+            "session_id": session_id or None,
+        }
+
+    def clear_session_id(self) -> None:
+        """Drop the cached session cookie while keeping the device UUID."""
+        if self._session:
+            self._session["session_id"] = None
+
     @property
-    def session_id(self) -> str | None:
-        """Return the TimeTree session id stored by the last run."""
-        value = self._auth.get("session_id")
-        return value if isinstance(value, str) and value else None
-
-    def set_session_id(self, session_id: str) -> None:
-        """Remember the TimeTree session id for the next start.
-
-        The id is reused on startup so restarting Home Assistant does not
-        sign in again, which TimeTree would report as a new device login.
-        """
-        if self.session_id == session_id:
-            return
-        self._auth["session_id"] = session_id
-        self.async_save()
+    def legacy_session_id(self) -> str | None:
+        """Return the session id saved by version 2.1.1 under ``auth``."""
+        return self._legacy_session_id

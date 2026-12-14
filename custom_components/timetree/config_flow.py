@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import uuid
 from typing import Any
 
 import voluptuous as vol
@@ -26,7 +25,6 @@ from .const import (
     CONF_CALENDARS,
     CONF_CONFLICT_POLICY,
     CONF_DESCRIPTION_DETAILS,
-    CONF_DEVICE_UUID,
     CONF_EXPORT_ATTENDEES,
     CONF_EXPORT_DELETE_REMOVED,
     CONF_EXPORT_DIRECTION,
@@ -64,6 +62,7 @@ from .const import (
 )
 from .models import TimeTreeCalendar
 from .options import TimeTreeOptions
+from .store import TimeTreeSyncStore
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -152,7 +151,6 @@ class TimeTreeConfigFlow(ConfigFlow, domain=DOMAIN):
         super().__init__()
         self._email: str | None = None
         self._password: str | None = None
-        self._device_uuid: str | None = None
         self._calendars: list[TimeTreeCalendar] = []
 
     # ------------------------------------------------------------------
@@ -166,11 +164,9 @@ class TimeTreeConfigFlow(ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             self._email = user_input[CONF_EMAIL]
             self._password = user_input[CONF_PASSWORD]
-            if self._device_uuid is None:
-                self._device_uuid = uuid.uuid4().hex
             try:
                 self._calendars = await self._async_load_calendars(
-                    self._email, self._password, self._device_uuid
+                    self._email, self._password
                 )
             except TimeTreeAuthError:
                 errors["base"] = "invalid_auth"
@@ -213,7 +209,6 @@ class TimeTreeConfigFlow(ConfigFlow, domain=DOMAIN):
                         CONF_EMAIL: self._email,
                         CONF_PASSWORD: self._password,
                         CONF_CALENDARS: calendars,
-                        CONF_DEVICE_UUID: self._device_uuid or uuid.uuid4().hex,
                     },
                     options={
                         CONF_SCAN_INTERVAL: DEFAULT_SCAN_INTERVAL,
@@ -235,32 +230,46 @@ class TimeTreeConfigFlow(ConfigFlow, domain=DOMAIN):
         self._email = entry_data.get(CONF_EMAIL)
         return await self.async_step_reauth_confirm()
 
+    def _stash_pending_session(
+        self, email: str, device_uuid: str, session_id: str | None
+    ) -> None:
+        """Hand off a freshly validated session to ``async_setup_entry``."""
+        if not session_id:
+            return
+        domain_data = self.hass.data.setdefault(DOMAIN, {})
+        if isinstance(domain_data, dict):
+            pending = domain_data.setdefault("pending_sessions", {})
+            if isinstance(pending, dict):
+                pending[email.strip().lower()] = (device_uuid, session_id)
+
     async def async_step_reauth_confirm(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Ask for a new password."""
         errors: dict[str, str] = {}
         entry = self._get_reauth_entry()
-        device_uuid = entry.data.get(CONF_DEVICE_UUID)
-        if not isinstance(device_uuid, str) or not device_uuid:
-            device_uuid = uuid.uuid4().hex
         if user_input is not None:
             self._password = user_input[CONF_PASSWORD]
             self._email = entry.data[CONF_EMAIL]
+            device_uuid: str | None = None
+            runtime = getattr(entry, "runtime_data", None)
+            if runtime is not None and getattr(runtime, "store", None) is not None:
+                device_uuid, _ = runtime.store.get_session(self._email)
+            else:
+                store = TimeTreeSyncStore(self.hass, entry.entry_id)
+                await store.async_load()
+                device_uuid, _ = store.get_session(self._email)
             try:
                 self._calendars = await self._async_load_calendars(
-                    self._email, self._password, device_uuid
+                    self._email, self._password, device_uuid=device_uuid
                 )
             except TimeTreeAuthError:
                 errors["base"] = "invalid_auth"
             except TimeTreeError:
                 errors["base"] = "cannot_connect"
             else:
-                data_updates: dict[str, Any] = {CONF_PASSWORD: self._password}
-                if entry.data.get(CONF_DEVICE_UUID) != device_uuid:
-                    data_updates[CONF_DEVICE_UUID] = device_uuid
                 return self.async_update_reload_and_abort(
-                    entry, data_updates=data_updates
+                    entry, data_updates={CONF_PASSWORD: self._password}
                 )
 
         return self.async_show_form(
@@ -271,16 +280,22 @@ class TimeTreeConfigFlow(ConfigFlow, domain=DOMAIN):
         )
 
     async def _async_load_calendars(
-        self, email: str, password: str, device_uuid: str | None = None
+        self,
+        email: str,
+        password: str,
+        *,
+        device_uuid: str | None = None,
     ) -> list[TimeTreeCalendar]:
         """Validate the credentials and return the calendars."""
         api = await TimeTreeApi.async_create(
             self.hass, email, password, device_uuid=device_uuid
         )
         try:
-            return await api.async_validate()
+            calendars = await api.async_validate()
         finally:
             await api.async_close()
+        self._stash_pending_session(email, api.device_uuid, api.session_id)
+        return calendars
 
     @staticmethod
     @callback
@@ -424,23 +439,34 @@ class TimeTreeOptionsFlow(OptionsFlow):
             )
             for item in self._pending.get(CONF_CALENDARS, [])
         ]
+        runtime = getattr(self.config_entry, "runtime_data", None)
+        if runtime is not None and getattr(runtime, "api", None) is not None:
+            try:
+                return await runtime.api.async_get_calendars()
+            except TimeTreeError as err:
+                _LOGGER.error("Could not load the TimeTree calendars: %s", err)
+                return fallback
+
+        email = self.config_entry.data[CONF_EMAIL]
+        store = TimeTreeSyncStore(self.hass, self.config_entry.entry_id)
+        await store.async_load()
+        device_uuid, session_id = store.get_session(email)
         try:
-            runtime = getattr(self.config_entry, "runtime_data", None)
-            api = getattr(runtime, "api", None)
-            if api is not None:
-                # Reuse the entry's client so the options flow does not sign
-                # in again and TimeTree does not report a new device.
-                return await api.async_validate()
             api = await TimeTreeApi.async_create(
                 self.hass,
-                self.config_entry.data[CONF_EMAIL],
+                email,
                 self.config_entry.data[CONF_PASSWORD],
-                device_uuid=self.config_entry.data.get(CONF_DEVICE_UUID),
+                device_uuid=device_uuid,
+                session_id=session_id,
             )
             try:
-                return await api.async_validate()
+                calendars = await api.async_validate()
             finally:
                 await api.async_close()
+            if (device_uuid, session_id) != (api.device_uuid, api.session_id):
+                store.set_session(email, api.device_uuid, api.session_id)
+                await store.async_save_now()
+            return calendars
         except TimeTreeError as err:
             _LOGGER.error("Could not load the TimeTree calendars: %s", err)
             return fallback

@@ -2,7 +2,7 @@
 
 [![Latest release](https://img.shields.io/github/v/release/acdcnow/Timetree-Import-for-Home-Assistant)](https://github.com/acdcnow/Timetree-Import-for-Home-Assistant/releases)
 [![License](https://img.shields.io/badge/license-GPL--3.0--only-blue.svg)](LICENSE)
-[![Home Assistant](https://img.shields.io/badge/Home%20Assistant-2026.9%2B-41BDF5.svg)](https://www.home-assistant.io)
+[![Home Assistant](https://img.shields.io/badge/Home%20Assistant-2026.12%2B-41BDF5.svg)](https://www.home-assistant.io)
 
 TimeTree Calendar is a custom integration for Home Assistant that connects to
 TimeTree through the web API used by the TimeTree web app. Every calendar of a
@@ -17,7 +17,7 @@ of being applied silently.
 
 ## Requirements
 
-- Home Assistant 2026.9 or newer.
+- Home Assistant 2026.12 or newer.
 - A TimeTree account that signs in with email address and password.
 - Internet access. TimeTree is a cloud service.
 
@@ -31,25 +31,12 @@ TimeTree's anti-bot layer when it is missing.
 
 ### Home Assistant Marketplace
 
-The Marketplace is included in Home Assistant 2026.11 and later.
-
 1. Go to **Settings > Marketplace**.
 2. Select **Add from link** in the upper right corner.
 3. Enter `https://github.com/acdcnow/Timetree-Import-for-Home-Assistant` and
    select **Add**.
 4. Open the repository entry and install **TimeTree Calendar**.
 5. Restart Home Assistant.
-
-### HACS
-
-Home Assistant 2026.11 blocks HACS because the Marketplace replaces it. On Home
-Assistant 2026.9 and 2026.10:
-
-1. Open **HACS > Integrations**.
-2. Select the three-dot menu and then **Custom repositories**.
-3. Add `https://github.com/acdcnow/Timetree-Import-for-Home-Assistant` with the
-   category **Integration**.
-4. Install **TimeTree Calendar** and restart Home Assistant.
 
 ### Manual installation
 
@@ -62,10 +49,10 @@ Assistant 2026.9 and 2026.10:
 
 ## Updating
 
-Update the integration the same way it was installed: through the Marketplace,
-through HACS, or by replacing the `custom_components/timetree` folder. Restart
-Home Assistant afterwards. Config entries, options and the synchronisation store
-survive the update; no entry has to be recreated.
+Update the integration the same way it was installed: through the Marketplace or
+by replacing the `custom_components/timetree` folder. Restart Home Assistant
+afterwards. Config entries, options and the synchronisation store survive the
+update; no entry has to be recreated.
 
 Release notes for every version are in [CHANGELOG.md](CHANGELOG.md).
 
@@ -300,11 +287,13 @@ Write requests need a CSRF token from the event editor page
 firewall also fingerprints the TLS client, which is why writes use `curl_cffi`.
 
 The sign in request carries a device uuid, which TimeTree uses to recognise the
-client. The uuid is created once per config entry and stored in the entry data.
-The session cookie is kept in the sync store and reused on startup, so a
-restart only signs in when there is no stored session yet or TimeTree rejects
-it. That sign in uses the same device uuid, so TimeTree does not report the
-restart as a new device login.
+client. The uuid and the session cookie are stored together in the sync store
+for the account email. On startup the stored session is restored, so restarts
+and reloads do not sign in again while TimeTree still accepts it. A new sign in
+happens only when there is no stored session or TimeTree rejects it, and it
+reuses the same device uuid. The setup and re-authenticate flows hand their
+validated session to the config entry, so creating or re-authenticating an
+account does not sign in a second time either.
 
 The wiki contains the deeper design documentation:
 [documentation home](https://github.com/acdcnow/Timetree-Import-for-Home-Assistant/wiki),

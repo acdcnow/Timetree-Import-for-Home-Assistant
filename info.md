@@ -19,15 +19,11 @@ Calendar.
 
 ## Installation
 
-Home Assistant 2026.11 and later: go to **Settings > Marketplace**, select
-**Add from link**, add
+Go to **Settings > Marketplace**, select **Add from link**, add
 `https://github.com/acdcnow/Timetree-Import-for-Home-Assistant`, install
 **TimeTree Calendar** and restart Home Assistant.
 
-Home Assistant 2026.9 and 2026.10: add the repository to HACS as an integration,
-install **TimeTree Calendar** and restart Home Assistant.
-
-The integration requires Home Assistant 2026.9 or newer. Configuration, actions,
+The integration requires Home Assistant 2026.12 or newer. Configuration, actions,
 export options and troubleshooting are described in the [README](README.md).
 
 ## Documentation
