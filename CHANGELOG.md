@@ -15,6 +15,10 @@ request #20. Sessions saved by 2.1.1 are carried over.
 - The minimum Home Assistant version is now 2026.12. The integration is only
   tested and supported on 2026.12 and later, and HACS installation is removed
   from the documentation because HACS is blocked from 2026.11 on.
+- Repository files adjusted for the Marketplace: `hacs.json` is kept because
+  the Marketplace reads it as the repository manifest, the HACS-only
+  `render_readme` key was removed and the unused `info.md` was deleted. The
+  Marketplace shows the README.
 - The device uuid and the TimeTree session cookie are stored together in the
   sync store and tied to the account email, so a changed email never inherits
   the session of the old account.
