@@ -299,6 +299,13 @@ Write requests need a CSRF token from the event editor page
 (`/calendars/{alias_code}/events/new`) and browser-shaped headers. TimeTree's
 firewall also fingerprints the TLS client, which is why writes use `curl_cffi`.
 
+The sign in request carries a device uuid, which TimeTree uses to recognise the
+client. The uuid is created once per config entry and stored in the entry data.
+The session cookie is kept in the sync store and reused on startup, so a
+restart only signs in when there is no stored session yet or TimeTree rejects
+it. That sign in uses the same device uuid, so TimeTree does not report the
+restart as a new device login.
+
 The wiki contains the deeper design documentation:
 [documentation home](https://github.com/acdcnow/Timetree-Import-for-Home-Assistant/wiki),
 [architecture](https://github.com/acdcnow/Timetree-Import-for-Home-Assistant/wiki/Architecture-Design-Document),

@@ -27,7 +27,7 @@ import uuid as uuid_lib
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from functools import partial
 from typing import Any
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 
 # The transport libraries are imported at module level on purpose. Home Assistant
 # loads integration modules in the executor, while a deferred import inside a
@@ -138,12 +138,20 @@ class TimeTreeApi:
         password: str,
         *,
         impersonate: str = IMPERSONATE,
+        device_uuid: str | None = None,
+        session_id: str | None = None,
+        on_session: Callable[[str], None] | None = None,
     ) -> None:
         """Initialize the client."""
         self._hass = hass
         self._email = email
         self._password = password
         self._impersonate = impersonate
+        # TimeTree binds a login to the ``uuid`` sent with the sign in request.
+        # A new value looks like a new device and triggers a "new device logged
+        # in" notification, so the caller keeps one value per config entry.
+        self._device_uuid = device_uuid or uuid_lib.uuid4().hex
+        self._on_session = on_session
         self._session, self.browser_transport = create_transport(impersonate)
         self._session_id: str | None = None
         self._csrf_token: str | None = None
@@ -152,6 +160,8 @@ class TimeTreeApi:
         self._lock = threading.Lock()
         self._calendar_labels: dict[str, dict[int, TimeTreeLabel]] = {}
         self._calendar_virtual_users: dict[str, dict[str, str]] = {}
+        if session_id:
+            self._use_session(session_id)
 
     @classmethod
     async def async_create(
@@ -160,6 +170,10 @@ class TimeTreeApi:
         email: str,
         password: str,
         impersonate: str = IMPERSONATE,
+        *,
+        device_uuid: str | None = None,
+        session_id: str | None = None,
+        on_session: Callable[[str], None] | None = None,
     ) -> TimeTreeApi:
         """Create a client without blocking the event loop.
 
@@ -168,7 +182,16 @@ class TimeTreeApi:
         the partial (``async_add_executor_job`` forwards positional args only).
         """
         return await hass.async_add_executor_job(
-            partial(cls, hass, email, password, impersonate=impersonate)
+            partial(
+                cls,
+                hass,
+                email,
+                password,
+                impersonate=impersonate,
+                device_uuid=device_uuid,
+                session_id=session_id,
+                on_session=on_session,
+            )
         )
 
     # ------------------------------------------------------------------
@@ -209,13 +232,21 @@ class TimeTreeApi:
             headers["X-CSRF-Token"] = self._csrf_token
         return headers
 
+    def _use_session(self, session_id: str) -> None:
+        """Remember a session id and send it as cookie on every request."""
+        try:
+            self._session.cookies.set("_session_id", session_id)
+        except Exception:  # noqa: BLE001 - cookie jar may already contain it
+            pass
+        self._session_id = session_id
+
     def _login(self) -> None:
         """Log in and store the session cookie."""
         url = f"{API_BASE_URI}/auth/email/signin"
         payload = {
             "uid": self._email,
             "password": self._password,
-            "uuid": uuid_lib.uuid4().hex,
+            "uuid": self._device_uuid,
         }
         _LOGGER.debug("Logging in to TimeTree")
         try:
@@ -245,12 +276,15 @@ class TimeTreeApi:
         session_id = response.cookies.get("_session_id")
         if not session_id:
             raise TimeTreeAuthError("Login succeeded but no session id was returned")
-        self._session_id = session_id
-        try:
-            self._session.cookies.set("_session_id", session_id)
-        except Exception:  # noqa: BLE001 - cookie jar may already contain it
-            pass
+        self._use_session(session_id)
+        self._csrf_token = None
+        self._csrf_alias = None
         self._user_id = None
+        if self._on_session is not None:
+            try:
+                self._on_session(session_id)
+            except Exception:  # noqa: BLE001 - persistence must not break login
+                _LOGGER.debug("Could not persist the TimeTree session", exc_info=True)
         _LOGGER.debug("TimeTree login successful")
 
     def _ensure_login(self) -> None:
@@ -258,6 +292,20 @@ class TimeTreeApi:
         with self._lock:
             if not self._session_id:
                 self._login()
+
+    def _relogin(self, failed_session: str | None) -> None:
+        """Log in again after ``failed_session`` was rejected with 401.
+
+        Parallel requests share one client. The first one that sees the
+        rejected session signs in, the others reuse the session it created
+        instead of starting another login (each login is a new session on the
+        TimeTree side).
+        """
+        with self._lock:
+            if self._session_id is not None and self._session_id != failed_session:
+                return
+            self._session_id = None
+            self._login()
 
     def _request(
         self,
@@ -272,6 +320,7 @@ class TimeTreeApi:
     ) -> Any:
         """Perform an authenticated request and return the parsed body."""
         self._ensure_login()
+        failed_session = self._session_id
         url = path if path.startswith("http") else f"{API_BASE_URI}{path}"
         try:
             response = self._session.request(
@@ -287,8 +336,7 @@ class TimeTreeApi:
 
         if response.status_code == 401 and retry_on_401:
             _LOGGER.debug("TimeTree session expired, logging in again")
-            self._session_id = None
-            self._ensure_login()
+            self._relogin(failed_session)
             return self._request(
                 method,
                 path,

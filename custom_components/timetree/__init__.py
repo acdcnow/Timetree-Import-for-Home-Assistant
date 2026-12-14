@@ -3,15 +3,16 @@
 from __future__ import annotations
 
 import logging
+import uuid
 from dataclasses import dataclass
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD, Platform
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
 
 from .api import TimeTreeApi
-from .const import CONFIGURATION_URL, MANUFACTURER
+from .const import CONF_DEVICE_UUID, CONFIGURATION_URL, MANUFACTURER
 from .coordinator import TimeTreeCoordinator
 from .entity import hub_identifier
 from .export import ExportManager
@@ -39,14 +40,31 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up TimeTree from a config entry."""
     options = TimeTreeOptions.from_entry(entry)
 
+    store = TimeTreeSyncStore(hass, entry.entry_id)
+    await store.async_load()
+
+    device_uuid = entry.data.get(CONF_DEVICE_UUID)
+    if not isinstance(device_uuid, str) or not device_uuid:
+        # Entries created before the device uuid was stored get one once.
+        device_uuid = uuid.uuid4().hex
+        hass.config_entries.async_update_entry(
+            entry, data={**entry.data, CONF_DEVICE_UUID: device_uuid}
+        )
+
+    @callback
+    def _remember_session(session_id: str) -> None:
+        store.set_session_id(session_id)
+
     api = await TimeTreeApi.async_create(
-        hass, entry.data[CONF_EMAIL], entry.data[CONF_PASSWORD]
+        hass,
+        entry.data[CONF_EMAIL],
+        entry.data[CONF_PASSWORD],
+        device_uuid=device_uuid,
+        session_id=store.session_id,
+        on_session=lambda session_id: hass.add_job(_remember_session, session_id),
     )
     coordinator = TimeTreeCoordinator(hass, entry, api, options)
     await coordinator.async_config_entry_first_refresh()
-
-    store = TimeTreeSyncStore(hass, entry.entry_id)
-    await store.async_load()
 
     registry = dr.async_get(hass)
     device = registry.async_get_or_create(

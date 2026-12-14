@@ -31,6 +31,7 @@ CONF_DESCRIPTION_DETAILS: Final = "description_details"
 CONF_CALENDAR_ID: Final = "calendar_id"
 CONF_CALENDAR_NAME: Final = "calendar_name"
 CONF_ALIAS_CODE: Final = "alias_code"
+CONF_DEVICE_UUID: Final = "device_uuid"
 
 CONF_EXPORT_ENABLED: Final = "export_enabled"
 CONF_EXPORT_TARGET: Final = "export_target"

@@ -29,6 +29,7 @@ class TimeTreeSyncStore:
         self._records: dict[str, SyncRecord] = {}
         self._conflicts: dict[str, Conflict] = {}
         self._meta: dict[str, Any] = {}
+        self._auth: dict[str, Any] = {}
 
     # ------------------------------------------------------------------
     # persistence
@@ -47,6 +48,7 @@ class TimeTreeSyncStore:
             if isinstance(data, dict)
         }
         self._meta = dict(stored.get("meta") or {})
+        self._auth = dict(stored.get("auth") or {})
         _LOGGER.debug(
             "Loaded %s sync records and %s conflicts",
             len(self._records),
@@ -62,6 +64,7 @@ class TimeTreeSyncStore:
                 for conflict_id, conflict in self._conflicts.items()
             },
             "meta": deepcopy(self._meta),
+            "auth": deepcopy(self._auth),
         }
 
     def async_save(self) -> None:
@@ -155,3 +158,23 @@ class TimeTreeSyncStore:
     def get_meta(self, key: str, default: Any = None) -> Any:
         """Return a metadata value."""
         return self._meta.get(key, default)
+
+    # ------------------------------------------------------------------
+    # auth
+    # ------------------------------------------------------------------
+    @property
+    def session_id(self) -> str | None:
+        """Return the TimeTree session id stored by the last run."""
+        value = self._auth.get("session_id")
+        return value if isinstance(value, str) and value else None
+
+    def set_session_id(self, session_id: str) -> None:
+        """Remember the TimeTree session id for the next start.
+
+        The id is reused on startup so restarting Home Assistant does not
+        sign in again, which TimeTree would report as a new device login.
+        """
+        if self.session_id == session_id:
+            return
+        self._auth["session_id"] = session_id
+        self.async_save()
