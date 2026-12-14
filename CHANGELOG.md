@@ -5,6 +5,21 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.1] - 2026-12-14
+
+### Fixed
+
+- Restarting Home Assistant no longer makes TimeTree report a new device login.
+  Every sign in used a freshly generated device uuid, so TimeTree treated each
+  restart as a new device. The device uuid is now created once per config
+  entry and reused for every sign in, and the TimeTree session cookie is kept
+  in the sync store and tried first, so a restart does not sign in at all while
+  the session is still valid.
+- When several requests share an expired session, only one of them signs in
+  again. Previously each request that received a 401 started its own login.
+- The options flow reuses the client of the running entry instead of signing
+  in again to load the calendar list.
+
 ## [2.1.0] - 2026-12-04
 
 ### Added
