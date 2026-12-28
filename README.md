@@ -125,6 +125,11 @@ data:
   end_date_time: "2026-12-31 20:00:00"
 ```
 
+To assign a TimeTree label, add a `TimeTree label: <name>` line to the
+description. The name is matched case-insensitively against the labels of the
+calendar and the line is removed from the TimeTree note. If the line is missing
+or the name does not match a label, the event gets the default label.
+
 All-day events use `start_date` and `end_date`. Home Assistant treats the end
 date as exclusive, TimeTree stores an inclusive end date, and the integration
 converts between the two.
@@ -291,9 +296,11 @@ client. The uuid and the session cookie are stored together in the sync store
 for the account email. On startup the stored session is restored, so restarts
 and reloads do not sign in again while TimeTree still accepts it. A new sign in
 happens only when there is no stored session or TimeTree rejects it, and it
-reuses the same device uuid. The setup and re-authenticate flows hand their
-validated session to the config entry, so creating or re-authenticating an
-account does not sign in a second time either.
+reuses the same device uuid. TimeTree rejects an expired session either with
+HTTP 401 or with HTTP 400 and error code `-493` on the calendar list request;
+both trigger the same single re-authentication. The setup and re-authenticate
+flows hand their validated session to the config entry, so creating or
+re-authenticating an account does not sign in a second time either.
 
 The wiki contains the deeper design documentation:
 [documentation home](https://github.com/acdcnow/Timetree-Import-for-Home-Assistant/wiki),

@@ -1551,6 +1551,40 @@ def test_calendar_entity_time_resolution():
         raise AssertionError("expected an error for a missing start")
 
 
+def test_calendar_label_from_description():
+    """The create label helper only honours explicit TimeTree label lines."""
+    labels = [
+        models.TimeTreeLabel(label_id=2, name="Work"),
+        models.TimeTreeLabel(label_id=3, name=" Family "),
+    ]
+    check(
+        calendar_mod._label_id_from_description("TimeTree label: work", labels) == 2
+    )
+    check(
+        calendar_mod._label_id_from_description(
+            "Notes\n  timetree label:  Family  \nMore notes", labels
+        )
+        == 3
+    )
+    check(
+        calendar_mod._label_id_from_description(
+            "TimeTree label: Unknown\nTimeTree label: Work", labels
+        )
+        == 2
+    )
+    check(
+        calendar_mod._label_id_from_description("TimeTree label: Unknown", labels)
+        is None
+    )
+    check(
+        calendar_mod._label_id_from_description("TimeTree label:   ", labels) is None
+    )
+    check(calendar_mod._label_id_from_description("label: Work", labels) is None)
+    check(calendar_mod._label_id_from_description("tag: Work", labels) is None)
+    check(calendar_mod._label_id_from_description("Notes #Work", labels) is None)
+    check(calendar_mod._label_id_from_description(None, labels) is None)
+
+
 def test_calendar_entity_builds_events():
     """The entity builds HA calendar events with expanded occurrences."""
 
@@ -1653,7 +1687,14 @@ def test_calendar_entity_update_prevents_detail_accumulation():
 
         @property
         def calendar_data(self):
-            return {self._current.uuid: self._current}
+            return ha_stub.import_module("coordinator").CalendarData(
+                calendar=models.TimeTreeCalendar(
+                    calendar_id="cal-1",
+                    name="Test",
+                    labels={3: models.TimeTreeLabel(label_id=3, name="Sports")},
+                ),
+                events={self._current.uuid: self._current},
+            )
 
     ev = make_source_event(
         uuid="event-1",
@@ -1715,6 +1756,100 @@ def test_calendar_entity_update_prevents_detail_accumulation():
         last_create_payload["note"] == "Meeting point",
         f"Expected create footers stripped, got: {last_create_payload['note']}",
     )
+    check(
+        last_create_payload["label_id"] == 3,
+        f"Expected create label resolved from description, got: {last_create_payload['label_id']}",
+    )
+
+
+def test_calendar_entity_create_event_uses_description_label():
+    """calendar.create_event resolves TimeTree label lines against calendar labels."""
+    captured: list[dict] = []
+    coordinator_mod = ha_stub.import_module("coordinator")
+    labels = {
+        1: models.TimeTreeLabel(label_id=1, name="Default"),
+        2: models.TimeTreeLabel(label_id=2, name="Work"),
+    }
+
+    class MockCoordinator:
+        async def async_create_event(self, calendar_id, payload):
+            captured.append(payload)
+
+    class Entity(calendar_mod.TimeTreeCalendarEntity):
+        def __init__(self, calendar_data):
+            self.calendar_id = "cal-1"
+            self._data = calendar_data
+            self.coordinator = MockCoordinator()
+
+        @property
+        def calendar_data(self):
+            return self._data
+
+    data = coordinator_mod.CalendarData(
+        calendar=models.TimeTreeCalendar(
+            calendar_id="cal-1", name="Family", labels=labels
+        )
+    )
+    entity = Entity.__new__(Entity)
+    entity.calendar_id = "cal-1"
+    entity._data = data
+    entity.coordinator = MockCoordinator()
+    start = datetime(2027, 1, 12, 10, 0, tzinfo=VIENNA)
+    end = datetime(2027, 1, 12, 11, 0, tzinfo=VIENNA)
+
+    ha_stub.run(
+        entity.async_create_event(
+            summary="Dentist",
+            start_date_time=start,
+            end_date_time=end,
+            description="Bring insurance card\n\nTimeTree label: work\nTimeTree attendees: Alice",
+        )
+    )
+    check(captured[-1]["label_id"] == 2, str(captured[-1]))
+    check(captured[-1]["note"] == "Bring insurance card", str(captured[-1]))
+
+    ha_stub.run(
+        entity.async_create_event(
+            summary="Dentist",
+            start_date_time=start,
+            end_date_time=end,
+            description="TimeTree label: Work",
+        )
+    )
+    check(captured[-1]["label_id"] == 2, str(captured[-1]))
+    check(captured[-1]["note"] == "", str(captured[-1]))
+
+    ha_stub.run(
+        entity.async_create_event(
+            summary="Dentist",
+            start_date_time=start,
+            end_date_time=end,
+            description="TimeTree label: Missing",
+        )
+    )
+    check(captured[-1]["label_id"] == 1, str(captured[-1]))
+    check(captured[-1]["note"] == "", str(captured[-1]))
+
+    ha_stub.run(
+        entity.async_create_event(
+            summary="Dentist",
+            start_date_time=start,
+            end_date_time=end,
+            description="No label here",
+        )
+    )
+    check(captured[-1]["label_id"] == 1, str(captured[-1]))
+
+    entity._data = None
+    ha_stub.run(
+        entity.async_create_event(
+            summary="Dentist",
+            start_date_time=start,
+            end_date_time=end,
+            description="TimeTree label: Work",
+        )
+    )
+    check(captured[-1]["label_id"] == 1, str(captured[-1]))
 
 
 # ---------------------------------------------------------------------------
@@ -2367,6 +2502,161 @@ def test_api_relogin_reuses_device_uuid_and_persists_update():
     )
 
 
+def test_api_400_session_error_triggers_relogin():
+    """HTTP 400 code -493 on /calendars renews the expired session once."""
+    base = const.API_BASE_URI
+    hass = ha_stub.HomeAssistant()
+    updates: list[tuple[str, str | None]] = []
+    login_count = 0
+    calendar_attempts = 0
+
+    class Expired400Session(FakeSession):
+        def __init__(self):
+            super().__init__({})
+
+        def request(self, method, url, **kwargs):
+            nonlocal login_count, calendar_attempts
+            self.calls.append((method, url))
+            if method == "PUT" and url.endswith("/auth/email/signin"):
+                login_count += 1
+                return FakeResponse(
+                    status_code=200,
+                    payload={},
+                    cookies={"_session_id": "fresh-400-sid"},
+                )
+            if method == "GET" and url.startswith(f"{base}/calendars"):
+                calendar_attempts += 1
+                if calendar_attempts == 1:
+                    return FakeResponse(
+                        status_code=400,
+                        payload={
+                            "error": {
+                                "code": -493,
+                                "message": "failed to api request",
+                                "params": {},
+                            }
+                        },
+                    )
+                return FakeResponse(
+                    status_code=200,
+                    payload={"calendars": [CALENDAR_API]},
+                )
+            raise AssertionError(f"unexpected {method} {url}")
+
+    api = ha_stub.run(
+        api_mod.TimeTreeApi.async_create(
+            hass,
+            "alice@example.com",
+            "pw",
+            device_uuid="stable-uuid-400",
+            session_id="stale-400-sid",
+            on_session_update=lambda u, s: updates.append((u, s)),
+        )
+    )
+    api._session = Expired400Session()
+
+    calendars = api._get_calendars()
+    check(len(calendars) == 1)
+    check(login_count == 1, f"expected 1 login, got {login_count}")
+    check(calendar_attempts == 2, f"expected one retry, got {calendar_attempts}")
+    check(api.session_id == "fresh-400-sid", f"got {api.session_id}")
+    check(
+        updates == [("stable-uuid-400", "fresh-400-sid")],
+        f"unexpected session updates: {updates}",
+    )
+
+
+def test_api_400_session_error_permanent_rejection_only_logs_in_once():
+    """A permanent 400 -493 rejection retries once and then raises."""
+    base = const.API_BASE_URI
+    hass = ha_stub.HomeAssistant()
+    login_count = 0
+    calendar_attempts = 0
+
+    class AlwaysRejectedSession(FakeSession):
+        def __init__(self):
+            super().__init__({})
+
+        def request(self, method, url, **kwargs):
+            nonlocal login_count, calendar_attempts
+            self.calls.append((method, url))
+            if method == "PUT" and url.endswith("/auth/email/signin"):
+                login_count += 1
+                return FakeResponse(
+                    status_code=200,
+                    payload={},
+                    cookies={"_session_id": f"fresh-sid-{login_count}"},
+                )
+            if method == "GET" and url.startswith(f"{base}/calendars"):
+                calendar_attempts += 1
+                return FakeResponse(
+                    status_code=400,
+                    payload={"error": {"code": -493}},
+                )
+            raise AssertionError(f"unexpected {method} {url}")
+
+    api = ha_stub.run(
+        api_mod.TimeTreeApi.async_create(
+            hass, "alice@example.com", "pw", session_id="stale-sid"
+        )
+    )
+    api._session = AlwaysRejectedSession()
+    try:
+        api._get_calendars()
+    except api_mod.TimeTreeApiError as err:
+        check(err.status == 400, f"unexpected status: {err.status}")
+    else:
+        raise AssertionError("expected TimeTreeApiError")
+    check(login_count == 1, f"expected 1 login, got {login_count}")
+    check(calendar_attempts == 2, f"expected 2 attempts, got {calendar_attempts}")
+
+
+def test_api_400_without_session_error_does_not_relogin():
+    """Only /calendars HTTP 400 with code -493 triggers a sign-in."""
+    cases = [
+        ("/user", {"error": {"code": -493}}, None),
+        ("/calendars", {"error": {"code": -999}}, None),
+        ("/calendars", {"error": "not a dict"}, None),
+        ("/calendars", None, "not json"),
+    ]
+    for path, payload, text in cases:
+        hass = ha_stub.HomeAssistant()
+        signin_count = 0
+
+        class NonSessionErrorSession(FakeSession):
+            def __init__(self):
+                super().__init__({})
+
+            def request(self, method, url, **kwargs):
+                nonlocal signin_count
+                self.calls.append((method, url))
+                if url.endswith("/auth/email/signin"):
+                    signin_count += 1
+                    return FakeResponse(
+                        status_code=200,
+                        payload={},
+                        cookies={"_session_id": "new-sid"},
+                    )
+                return FakeResponse(status_code=400, payload=payload, text=text)
+
+        api = ha_stub.run(
+            api_mod.TimeTreeApi.async_create(
+                hass, "alice@example.com", "pw", session_id="stale-sid"
+            )
+        )
+        api._session = NonSessionErrorSession()
+        try:
+            api._request("GET", path)
+        except api_mod.TimeTreeApiError as err:
+            check(err.status == 400, f"{path}: unexpected status {err.status}")
+        else:
+            raise AssertionError(f"{path}: expected TimeTreeApiError")
+        check(
+            signin_count == 0,
+            f"{path}/{payload!r}: unexpected login count {signin_count}",
+        )
+
+
 def test_api_concurrent_401_deduplicates_login():
     """Concurrent 401 responses across worker threads only trigger a single login."""
     import threading
@@ -2520,10 +2810,12 @@ TESTS = [
     test_export_reports_target_problems,
     test_export_records_source_deletion,
     test_calendar_entity_time_resolution,
+    test_calendar_label_from_description,
     test_calendar_entity_builds_events,
     test_calendar_entity_rejects_occurrence_write,
     test_calendar_entity_rrule_validation,
     test_calendar_entity_update_prevents_detail_accumulation,
+    test_calendar_entity_create_event_uses_description_label,
     test_options_from_entry,
     test_export_attendee_filter,
     test_export_tag_filter,
@@ -2540,6 +2832,9 @@ TESTS = [
     test_session_migrates_from_2_1_1_layout,
     test_api_restored_session_skips_login_and_sets_cookie,
     test_api_relogin_reuses_device_uuid_and_persists_update,
+    test_api_400_session_error_triggers_relogin,
+    test_api_400_session_error_permanent_rejection_only_logs_in_once,
+    test_api_400_without_session_error_does_not_relogin,
     test_api_concurrent_401_deduplicates_login,
     test_config_flow_pending_session_handoff,
     test_options_flow_reuses_runtime_api_without_relogin,

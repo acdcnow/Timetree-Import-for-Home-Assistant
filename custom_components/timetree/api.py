@@ -76,6 +76,20 @@ _CSRF_RE_ALT = re.compile(
 MAX_COMMENT_WORKERS = 4
 
 
+def _is_session_error(response: Any) -> bool:
+    """Return True when TimeTree rejected the session with error code -493."""
+    try:
+        payload = response.json()
+    except Exception:  # noqa: BLE001 - non-JSON error responses are not session errors
+        return False
+    if not isinstance(payload, Mapping):
+        return False
+    error = payload.get("error")
+    if not isinstance(error, Mapping):
+        return False
+    return to_int(error.get("code")) == -493
+
+
 class TimeTreeError(Exception):
     """Base error for the TimeTree client."""
 
@@ -391,7 +405,14 @@ class TimeTreeApi:
         except Exception as err:  # noqa: BLE001 - transport specific
             raise TimeTreeApiError(f"Request to {url} failed: {err}") from err
 
-        if response.status_code == 401 and retry_on_401:
+        if retry_on_401 and (
+            response.status_code == 401
+            or (
+                response.status_code == 400
+                and path == "/calendars"
+                and _is_session_error(response)
+            )
+        ):
             _LOGGER.debug("TimeTree session expired, logging in again")
             self._relogin_if_unchanged(used_session_id)
             return self._request(

@@ -10,6 +10,7 @@ keeps its ``rrule`` so clients can still offer "this and future" actions.
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable
 from datetime import date, datetime, timedelta
 from functools import partial
 from typing import Any
@@ -27,7 +28,13 @@ from homeassistant.util import dt as dt_util
 
 from .conflicts import strip_details, strip_marker
 from .entity import TimeTreeCalendarEntityBase
-from .models import TimeTreeEvent, build_event_payload, describe_event
+from .models import (
+    DETAIL_PREFIX_LABEL,
+    TimeTreeEvent,
+    TimeTreeLabel,
+    build_event_payload,
+    describe_event,
+)
 from .options import CalendarOption
 from .recurrence import Occurrence, expand_events
 
@@ -158,14 +165,17 @@ class TimeTreeCalendarEntity(CalendarEntity, TimeTreeCalendarEntityBase):
         """Create an event in TimeTree."""
         dtstart, dtend = _resolve_times(kwargs)
         all_day = not isinstance(dtstart, datetime)
+        data = self.calendar_data
+        labels = data.calendar.labels.values() if data is not None else ()
+        description = kwargs.get("description")
         payload = build_event_payload(
             title=kwargs.get("summary") or kwargs.get("title") or "New event",
-            note=strip_details(kwargs.get("description")),
+            note=strip_details(description),
             location=kwargs.get("location") or "",
             start=dtstart,
             end=dtend,
             all_day=all_day,
-            label_id=None,
+            label_id=_label_id_from_description(description, labels),
             attendees=None,
             recurrences=_payload_recurrences(kwargs.get("rrule")),
             timezone=_timezone_name(dtstart),
@@ -289,6 +299,25 @@ def _is_future(occurrence: Occurrence, now: datetime) -> bool:
     if isinstance(occurrence.end, datetime):
         return occurrence.end > now
     return occurrence.end > now.date()
+
+
+def _label_id_from_description(
+    description: str | None, labels: Iterable[TimeTreeLabel]
+) -> int | None:
+    """Return the label named in a ``TimeTree label: <name>`` line, if any."""
+    prefix = DETAIL_PREFIX_LABEL.lower()
+    label_list = tuple(labels)
+    for line in (description or "").splitlines():
+        line = line.strip()
+        if not line.lower().startswith(prefix):
+            continue
+        name = line[len(prefix):].strip().lower()
+        if not name:
+            continue
+        for label in label_list:
+            if label.name and label.name.strip().lower() == name:
+                return label.label_id
+    return None
 
 
 def _resolve_times(values: dict[str, Any]) -> tuple[date | datetime, date | datetime]:
