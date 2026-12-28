@@ -5,6 +5,28 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.0] - 2026-12-28
+
+### Added
+
+- `calendar.create_event` now reads a `TimeTree label: <name>` line from the
+  description and uses the matching label of the calendar. Missing or unmatched
+  names keep the default label, and the line is removed from the TimeTree note
+  (#22).
+
+### Changed
+
+- Restored `info.md` as an updated store description; the Marketplace continues
+  to show the README.
+
+### Fixed
+
+- An expired TimeTree session rejected with HTTP 400 and error code `-493` on
+  `GET /api/v1/calendars?since=0` is now renewed like an HTTP 401. The
+  integration signs in again once, shares that sign-in between concurrent
+  requests and persists the new session, so polling recovers without removing
+  and re-adding the integration (#21).
+
 ## [2.1.2] - 2026-12-14
 
 Replaces the session handling of 2.1.1 with the implementation from pull
